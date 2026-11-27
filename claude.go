@@ -20,16 +20,14 @@ func askClaude(ctx context.Context, question, sessionID string) (reply, newSessi
 	ctx, cancel := context.WithTimeout(ctx, claudeTimeout)
 	defer cancel()
 
-	// --tools は読むだけの道具に絞る（ふだんの ~/.claude の設定に左右されず、手元を書き換えない）。
-	// --tools は MCP に効かないので、--disallowedTools mcp__* で claude.ai のコネクタを含む MCP のツールを
-	// すべて外す（コネクタが本人として Bot に DM すると、照合を通って Bot がまた答え続ける）。外しても手元の
-	// 設定の MCP サーバーのプロセスは立ち上がるので、--strict-mcp-config で起動させない（速く、孫も残らない）。
+	// 権限は、ふだんの Claude Code と同じ設定（モード、allow・deny、サンドボックス、MCP）に従う。足すのは slac ならではの2つだけ。
+	// - --disallowedTools：Slack コネクタの送るツールを拒否する。コネクタは本人として投稿するので、照合を通って Bot がまた答え、ループになりうる。
+	// - --permission-prompts none：確認が要る操作は、答える人がいないので待たずに拒否する（それ以外はモードが決める）。
 	args := []string{
 		"-p",
 		"--output-format", "json",
-		"--tools", "Read,Grep,Glob",
-		"--disallowedTools", "mcp__*",
-		"--strict-mcp-config",
+		"--disallowedTools", "mcp__claude_ai_Slack__slack_send_message,mcp__claude_ai_Slack__slack_schedule_message",
+		"--permission-prompts", "none",
 	}
 	if sessionID != "" {
 		args = append(args, "--resume", sessionID)

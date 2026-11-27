@@ -60,8 +60,10 @@ func TestAskClaude(t *testing.T) {
 			if stdin, _ := os.ReadFile(filepath.Join(dir, "stdin")); string(stdin) != "-質問です" {
 				t.Errorf("stdin = %q, want the question", stdin)
 			}
-			// 質問は argv に入らず、読むだけの道具と MCP を切るフラグが毎回付く。
-			want := "-p\n--output-format\njson\n--tools\nRead,Grep,Glob\n--disallowedTools\nmcp__*\n--strict-mcp-config\n"
+			// 質問は argv に入らず、Slack に送るツールの拒否と、確認を待たない指定が毎回付く。
+			want := "-p\n--output-format\njson\n" +
+				"--disallowedTools\nmcp__claude_ai_Slack__slack_send_message,mcp__claude_ai_Slack__slack_schedule_message\n" +
+				"--permission-prompts\nnone\n"
 			if tt.sessionID != "" {
 				want += "--resume\n" + tt.sessionID + "\n"
 			}

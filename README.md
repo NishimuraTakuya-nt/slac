@@ -3,8 +3,8 @@
 Slack の DM かメンションで質問すると、手元の claude -p（Claude Code を対話なしで1回動かすモード）が答え、回答をスレッドに返す1人用の Bot です。PC から Slack へつなぐので、公開の URL は要りません。
 
 - 答えるのは、SLACK_OWNER_ID に書いた1人（オーナー）の質問だけです。自分のサブスクで、他人の質問に答えさせないでください。
-- claude は Bot を起動したディレクトリで動き、使えるツールは読むための Read、Grep、Glob だけです。
-- どのファイルを読めるかは Claude Code の権限の設定（モードと allow・deny）に任せていて、slac 自身では止めません。ホームの ~/.ssh や、起動したディレクトリの .env など、読ませたくない場所は permissions.deny に Read(~/.ssh/**) のように書いておいてください。
+- claude は Bot を起動したディレクトリで、ふだんのターミナルで Claude Code を起動したときと同じ設定（権限のモード、allow・deny、サンドボックス、MCP）で動きます。
+- 何を読み書き・実行できるかは、その設定に任せていて、slac 自身では止めません。ホームの ~/.ssh や .env など、読ませたくない場所は permissions.deny に Read(~/.ssh/**) のように、Bash からも読ませないなら sandbox.filesystem.denyRead にも書いておいてください。
 - ~/.claude の設定と、起動したディレクトリの CLAUDE.md や .claude/settings.json（フック、env、apiKeyHelper）はそのまま効き、フックのコマンドは信頼の確認なしに走ります（claude -p は信頼の確認を出しません）。
 - そのため、自分で書いたリポジトリなど、信頼できる所でだけ起動してください。使う前に [Limitations](#limitations) も読んでください。
 
@@ -43,7 +43,7 @@ Slack の DM かメンションで質問すると、手元の claude -p（Claude
 
    Bot に DM して回答が返れば、動いています（「起動しました」のログや :eyes: は claude に聞く前に出るので、それだけでは分かりません）。起動するのは1つだけにします（2つ動かすと、イベントがどちらか片方に届き、会話の続きが切れます）。
 
-slac 自身で試すなら、slac のディレクトリで source .env && go run . でも動きます。このディレクトリには .env があるので、permissions.deny に Read(./.env) を書くか、試すのは DM だけにしてください。
+slac 自身で試すなら、slac のディレクトリで source .env && go run . でも動きます。このディレクトリには .env があるので、permissions.deny と sandbox.filesystem.denyRead で .env を読めないようにしておくか、試すのは DM だけにしてください。
 
 ## How to use
 
@@ -59,19 +59,19 @@ slac 自身で試すなら、slac のディレクトリで source .env && go run
 | 対策 | 目的 | 場所 |
 |---|---|---|
 | オーナーにだけ答える | 他人にサブスクを使わせない。Bot 自身の回答や編集の通知に反応しない | main.go の toMessage、answer.go の ignored |
-| ツールを Read、Grep、Glob に絞る（--tools） | claude 自身には、ファイルの書き換えやコマンドの実行をさせない（フックは対象外） | claude.go の askClaude |
-| MCP を使わせない（--disallowedTools mcp__*、--strict-mcp-config） | Slack コネクタを通って Bot が自分を呼ぶループを防ぐ | claude.go の askClaude |
+| Slack コネクタの送るツールを使わせない（--disallowedTools） | Slack コネクタを通って Bot が自分を呼ぶループを防ぐ | claude.go の askClaude |
+| 確認が要る操作は、待たずに拒否する（--permission-prompts none） | 答える人のいない確認で、10分の時間切れまで止まらないようにする（それ以外はモードが決める） | claude.go の askClaude |
 | API キーと Slack のトークンを claude に渡さない | シェルから引き継いだ ANTHROPIC_API_KEY と ANTHROPIC_AUTH_TOKEN で、意図せず従量課金にしない。SLACK_APP_TOKEN と SLACK_BOT_TOKEN を、claude とフックの環境変数に残さない | main.go の main |
 
-MCP を使わせないのは、ループを防ぐためです。claude が Slack コネクタで Bot に DM を送ると、その投稿はオーナー本人の名前で出るので照合を通り、Bot がまた答えてしまいます。--disallowedTools mcp__* で MCP のツール（claude.ai のコネクタを含む）を外し、--strict-mcp-config で手元の設定の MCP サーバーも起動させません。
+Slack コネクタの送るツールを使わせないのは、ループを防ぐためです。claude がコネクタでスレッドや Bot に投稿すると、その投稿はオーナー本人の名前で出るので照合を通り、Bot がまた答えてしまいます。拒否するのは claude.ai の Slack コネクタの slack_send_message と slack_schedule_message だけで、Slack の検索や読み取りなど、ほかの MCP のツールはふだんどおり使えます。
 
 ## Limitations
 
 | しないこと | 起きうること |
 |---|---|
 | 回答の中身の確認 | 回答に <!here> や <!channel> が入ると、チャンネルの全員に通知が飛びうる。claude が読んだ .env などの秘密も、そのまま投稿する |
-| 読めるファイルの制限 | deny に書いていない場所は、モード（auto など）が許せば、起動したディレクトリの外でも読まれる |
-| Bot 専用の claude の設定 | ~/.claude と、起動したディレクトリの CLAUDE.md や .claude/settings.json がそのまま効く。フックのコマンドは信頼の確認なしに走り、ファイルとして .env なども読める。設定の env や apiKeyHelper で渡された API キーは使われうる |
+| 読み書きと実行の制限 | deny やサンドボックスで止めていない操作は、モード（auto など）が許せば行われる。起動したディレクトリの外のファイルも読みうる。書き換えやコマンドの途中経過は Slack からは見えないので、頼んだ後は git status などで確かめる |
+| Bot 専用の claude の設定 | ~/.claude と、起動したディレクトリの CLAUDE.md、.claude/settings.json、.mcp.json がそのまま効く。フックのコマンドは信頼の確認なしに走り、.mcp.json の MCP サーバーも確認なしにつながる。 |
 | ログインや版の事前の確認 | ログイン切れは、質問して初めて「エラー：」で分かる。claude の版が変わってフラグが効かなくなっても、気づかない |
 | 追加課金の停止 | usage credits がオンだと、上限の後は追加課金になりうる |
 | 会話の保存と常駐 | スレッドと会話の対応表は slac のプロセスの中にだけ持つので、起動し直すと会話の続きが切れる。ターミナルを閉じると止まり、PC がスリープしている間は答えない |
