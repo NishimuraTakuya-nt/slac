@@ -4,6 +4,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 )
 
 // fakeClaude は、PATH の先頭に置く偽の claude（askClaude は呼ぶたびに PATH から claude を探す）。
@@ -24,14 +25,22 @@ const (
 	errJSON = `{"type":"result","subtype":"success","is_error":true,"result":"Failed to authenticate","session_id":"s-2"}`
 )
 
-// TestAskClaude は、claude に渡す引数と stdin、出力の JSON と失敗の読み分けを確かめる。
-func TestAskClaude(t *testing.T) {
+// installFakeClaude は、偽の claude を一時ディレクトリに置いて PATH の先頭に足し、そのディレクトリを返す。
+func installFakeClaude(t *testing.T) string {
+	t.Helper()
 	dir := t.TempDir()
 	if err := os.WriteFile(filepath.Join(dir, "claude"), []byte(fakeClaude), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
 	t.Setenv("FAKE_DIR", dir)
+	return dir
+}
+
+// TestAskClaude は、claude に渡す引数と stdin、出力の JSON と失敗の読み分けを確かめる。
+func TestAskClaude(t *testing.T) {
+	dir := installFakeClaude(t)
+	cc := claudeConfig{Timeout: time.Minute}
 
 	tests := []struct{ name, sessionID, stdout, stderr, exit, wantReply, wantSession, wantErr string }{
 		{name: "新しい会話", stdout: okJSON, exit: "0", wantReply: "答えです", wantSession: "s-1"},
@@ -49,7 +58,7 @@ func TestAskClaude(t *testing.T) {
 			t.Setenv("FAKE_STDERR", tt.stderr)
 			t.Setenv("FAKE_EXIT", tt.exit)
 
-			reply, session, err := askClaude(t.Context(), "-質問です", tt.sessionID)
+			reply, session, err := askClaude(t.Context(), cc, "-質問です", tt.sessionID)
 			if reply != tt.wantReply || session != tt.wantSession {
 				t.Errorf("got (%q, %q), want (%q, %q)", reply, session, tt.wantReply, tt.wantSession)
 			}
@@ -71,5 +80,24 @@ func TestAskClaude(t *testing.T) {
 				t.Errorf("args = %q, want %q", args, want)
 			}
 		})
+	}
+}
+
+// TestAskClaudeConfig は、設定で足したツールと引数が、Slack の送るツールの拒否を消さずに付くことを確かめる。
+func TestAskClaudeConfig(t *testing.T) {
+	dir := installFakeClaude(t)
+	t.Setenv("FAKE_STDOUT", okJSON)
+	t.Setenv("FAKE_STDERR", "")
+	t.Setenv("FAKE_EXIT", "0")
+	cc := claudeConfig{Timeout: time.Minute, Args: []string{"--model", "opus"}, DisallowedTools: []string{"Bash"}}
+
+	if _, _, err := askClaude(t.Context(), cc, "質問です", "s-1"); err != nil {
+		t.Fatal(err)
+	}
+	want := "-p\n--output-format\njson\n" +
+		"--disallowedTools\nmcp__claude_ai_Slack__slack_send_message,mcp__claude_ai_Slack__slack_schedule_message,Bash\n" +
+		"--permission-prompts\nnone\n--model\nopus\n--resume\ns-1\n"
+	if args, _ := os.ReadFile(filepath.Join(dir, "args")); string(args) != want {
+		t.Errorf("args = %q, want %q", args, want)
 	}
 }

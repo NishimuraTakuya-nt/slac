@@ -7,28 +7,35 @@ import (
 	"errors"
 	"fmt"
 	"os/exec"
+	"slices"
 	"strings"
 	"time"
 )
 
-// claudeTimeout は、claude -p 1回の上限。固まった claude が全体のロックを握り続けないため。
-const claudeTimeout = 10 * time.Minute
+// slackSendTools は、設定に関係なく常に拒否する Slack コネクタの送るツール。コネクタは本人として投稿するので、
+// 照合を通って Bot がまた答え、ループになりうる。
+var slackSendTools = []string{
+	"mcp__claude_ai_Slack__slack_send_message",
+	"mcp__claude_ai_Slack__slack_schedule_message",
+}
 
 // askClaude は、起動したディレクトリで claude -p を1回動かし、回答と、この会話の session_id を返す。
 // sessionID があれば続き。エラーは、claude の失敗なら result か stderr の文、時間切れなら context.DeadlineExceeded。
-func askClaude(ctx context.Context, question, sessionID string) (reply, newSessionID string, err error) {
-	ctx, cancel := context.WithTimeout(ctx, claudeTimeout)
+func askClaude(ctx context.Context, cc claudeConfig, question, sessionID string) (reply, newSessionID string, err error) {
+	// 上限を付けるのは、固まった claude が全体のロックを握り続けないため。
+	ctx, cancel := context.WithTimeout(ctx, cc.Timeout)
 	defer cancel()
 
 	// 権限は、ふだんの Claude Code と同じ設定（モード、allow・deny、サンドボックス、MCP）に従う。足すのは slac ならではの2つだけ。
-	// - --disallowedTools：Slack コネクタの送るツールを拒否する。コネクタは本人として投稿するので、照合を通って Bot がまた答え、ループになりうる。
+	// - --disallowedTools：Slack コネクタの送るツールと、設定で足したツールを拒否する。
 	// - --permission-prompts none：確認が要る操作は、答える人がいないので待たずに拒否する（それ以外はモードが決める）。
 	args := []string{
 		"-p",
 		"--output-format", "json",
-		"--disallowedTools", "mcp__claude_ai_Slack__slack_send_message,mcp__claude_ai_Slack__slack_schedule_message",
+		"--disallowedTools", strings.Join(slices.Concat(slackSendTools, cc.DisallowedTools), ","),
 		"--permission-prompts", "none",
 	}
+	args = append(args, cc.Args...)
 	if sessionID != "" {
 		args = append(args, "--resume", sessionID)
 	}

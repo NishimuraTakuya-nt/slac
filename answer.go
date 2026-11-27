@@ -7,15 +7,17 @@ import (
 	"log/slog"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/slack-go/slack"
 )
 
 // bot は、Bot の状態。パッケージの変数は作らず、状態はここに集める（重複排除の map だけは receive の中）。
 type bot struct {
-	api   *slack.Client
-	owner string // 答える相手（SLACK_OWNER_ID）
-	botID string // Bot 自身のユーザー ID（auth.test で取る）
+	api    *slack.Client
+	owner  string       // 答える相手（SLACK_OWNER_ID）
+	botID  string       // Bot 自身のユーザー ID（auth.test で取る）
+	claude claudeConfig // claude -p の動かし方（SLAC_CLAUDE_TIMEOUT など）
 
 	// mu は、claude を全体で1本ずつ動かす。同じ会話を同時に --resume すると記録が欠けるため。
 	// スレッドごとにしないのは、1人用で同時に聞くことが少なく、ロック1つのほうが単純だから。
@@ -57,13 +59,13 @@ func (b *bot) answer(ctx context.Context, m message) {
 	key := m.channel + "/" + thread
 	prev := b.sessions[key]
 	slog.Info("claude に聞きます", "channel", m.channel, "thread_ts", thread, "resume", prev != "")
-	reply, sessionID, err := askClaude(ctx, question, prev)
+	reply, sessionID, err := askClaude(ctx, b.claude, question, prev)
 	if sessionID != "" {
 		b.sessions[key] = sessionID
 	}
 	switch {
 	case errors.Is(err, context.DeadlineExceeded):
-		reply = fmt.Sprintf("エラー：%d分で終わらなかったので止めました", int(claudeTimeout.Minutes()))
+		reply = "エラー：" + durationText(b.claude.Timeout) + "で終わらなかったので止めました"
 	case err != nil:
 		reply = "エラー：" + truncate(err.Error(), maxErrorRunes)
 	default:
@@ -97,6 +99,14 @@ func truncate(s string, n int) string {
 		return string(r[:n]) + cutNote
 	}
 	return s
+}
+
+// durationText は、d を「10分」のように日本語で書く。分で割り切れなければ 1m30s のような Go の書き方にする。
+func durationText(d time.Duration) string {
+	if d >= time.Minute && d%time.Minute == 0 {
+		return fmt.Sprintf("%d分", int(d.Minutes()))
+	}
+	return d.String()
 }
 
 // post は、text を markdown_text でスレッドに投稿する。失敗したら、何も返らないままにしないよう、短いエラー文を

@@ -2,6 +2,9 @@ module github.com/NishimuraTakuya-nt/slac
 
 go 1.27.1
 
-require github.com/slack-go/slack v0.36.0
+require (
+	github.com/sethvargo/go-envconfig/v2 v2.0.0
+	github.com/slack-go/slack v0.36.0
+)
 
 require github.com/gorilla/websocket v1.5.3 // indirect

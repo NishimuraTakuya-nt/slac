@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"strings"
 	"testing"
+	"time"
 	"unicode/utf8"
 
 	"github.com/slack-go/slack/slackevents"
@@ -72,6 +73,22 @@ func TestTruncate(t *testing.T) {
 		got := truncate(tt.in, maxAnswerRunes)
 		if got != tt.want || !utf8.ValidString(got) {
 			t.Errorf("%s: got %d runes, want %d runes", tt.name, utf8.RuneCountInString(got), utf8.RuneCountInString(tt.want))
+		}
+	}
+}
+
+// TestDurationText は、時間切れの文に使う上限の書き方を確かめる。
+func TestDurationText(t *testing.T) {
+	for _, tt := range []struct {
+		in   time.Duration
+		want string
+	}{
+		{10 * time.Minute, "10分"},
+		{90 * time.Second, "1m30s"},
+		{30 * time.Second, "30s"},
+	} {
+		if got := durationText(tt.in); got != tt.want {
+			t.Errorf("durationText(%v) = %q, want %q", tt.in, got, tt.want)
 		}
 	}
 }

@@ -27,7 +27,7 @@ Slack の DM かメンションで質問すると、手元の claude -p（Claude
 4. Basic Information の App-Level Tokens で、connections:write を付けたトークン（xapp-）を作ります。
 5. Install App でワークスペースに入れ、Bot User OAuth Token（xoxb-）を控えます。
 6. Slack で自分のプロフィールを開き、メニューの「メンバー ID をコピー」で自分の ID（U…）を控えます。
-7. .env.example を .env に写し、4〜6で控えた3つ（SLACK_APP_TOKEN、SLACK_BOT_TOKEN、SLACK_OWNER_ID）を書きます（.env は .gitignore 済み）。どれかが空か、SLACK_OWNER_ID が Bot 自身の ID なら起動しません。
+7. .env.example を .env に写し、4〜6で控えた3つ（SLACK_APP_TOKEN、SLACK_BOT_TOKEN、SLACK_OWNER_ID）を書きます（.env は .gitignore 済み）。どれかが空か、SLACK_OWNER_ID が Bot 自身の ID なら起動しません。ほかの設定は [Configuration](#configuration) を見てください。
 
    ```sh
    cp .env.example .env   # 写してから、エディタで3つの値を書く
@@ -50,9 +50,24 @@ slac 自身で試すなら、slac のディレクトリで source .env && go run
 - DM なら slac の Messages タブから、チャンネルなら Bot を招待して @slac を付けて質問します。
 - 受け付けると :eyes: が付き、終わるとスレッドに回答が出ます。claude は1本ずつ動くので、前の質問の間は待ちます。
 - 続きは同じスレッドに送ります（チャンネルのスレッドでは毎回 @slac を付けます）。新しい話題はスレッドの外に送ります。
-- 10分で終わらない質問は止めて、エラーを返します。11,000字を超える回答は末尾を切り、「（長いので切りました）」と付けて投稿します。投稿に失敗したときは「エラー：回答を投稿できませんでした（理由）」が出ます。
+- 上限（既定は10分）までに終わらない質問は止めて、エラーを返します。11,000字を超える回答は末尾を切り、「（長いので切りました）」と付けて投稿します。投稿に失敗したときは「エラー：回答を投稿できませんでした（理由）」が出ます。
 - DM しても :eyes: が付かないときは、起動時のログの owner_id が自分のメンバー ID かを確かめます。同じスレッドでエラーが続くなら、スレッドの外で聞き直します。
 - 止めるときは Ctrl+C を押します。答えている途中の質問と、順番を待っている質問には、回答が出ません（:eyes: だけ残ります）。起動し直すと、それまでのスレッドの続きは新しい会話になります。
+
+## Configuration
+
+設定はすべて環境変数で渡します。ふつうは .env に書いて、起動の前に source します（.env.example に一覧があります）。
+
+| 環境変数 | 必須 | 既定 | 中身 |
+|---|---|---|---|
+| SLACK_APP_TOKEN | ○ | | App-Level Token（xapp-） |
+| SLACK_BOT_TOKEN | ○ | | Bot User OAuth Token（xoxb-） |
+| SLACK_OWNER_ID | ○ | | 答える相手のメンバー ID（U…） |
+| SLAC_CLAUDE_TIMEOUT | | 10m | claude 1回の上限。15m、90s のように書く |
+| SLAC_CLAUDE_ARGS | | なし | claude に足す引数をカンマ区切りで（例：--model,opus）。slac が付ける -p、--output-format、--disallowedTools、--permission-prompts、--resume は書かない |
+| SLAC_DISALLOWED_TOOLS | | なし | 拒否するツールをカンマ区切りで。Slack コネクタの送るツールは、書かなくても常に拒否する |
+
+一覧はカンマで区切るので、カンマを含む値（長い文など）は SLAC_CLAUDE_ARGS では渡せません。
 
 ## Safeguards
 
@@ -60,7 +75,7 @@ slac 自身で試すなら、slac のディレクトリで source .env && go run
 |---|---|---|
 | オーナーにだけ答える | 他人にサブスクを使わせない。Bot 自身の回答や編集の通知に反応しない | main.go の toMessage、answer.go の ignored |
 | Slack コネクタの送るツールを使わせない（--disallowedTools） | Slack コネクタを通って Bot が自分を呼ぶループを防ぐ | claude.go の askClaude |
-| 確認が要る操作は、待たずに拒否する（--permission-prompts none） | 答える人のいない確認で、10分の時間切れまで止まらないようにする（それ以外はモードが決める） | claude.go の askClaude |
+| 確認が要る操作は、待たずに拒否する（--permission-prompts none） | 答える人のいない確認で、時間切れまで止まらないようにする（それ以外はモードが決める） | claude.go の askClaude |
 | API キーと Slack のトークンを claude に渡さない | シェルから引き継いだ ANTHROPIC_API_KEY と ANTHROPIC_AUTH_TOKEN で、意図せず従量課金にしない。SLACK_APP_TOKEN と SLACK_BOT_TOKEN を、claude とフックの環境変数に残さない | main.go の main |
 
 Slack コネクタの送るツールを使わせないのは、ループを防ぐためです。claude がコネクタでスレッドや Bot に投稿すると、その投稿はオーナー本人の名前で出るので照合を通り、Bot がまた答えてしまいます。拒否するのは claude.ai の Slack コネクタの slack_send_message と slack_schedule_message だけで、Slack の検索や読み取りなど、ほかの MCP のツールはふだんどおり使えます。
@@ -90,7 +105,7 @@ Slack ──(WebSocket)────▶ receive（main.go）
                            捨てる判定（オーナー以外、編集したメンション、空の質問）
                            → :eyes:（Web API）→ 全体のロック
                          askClaude（claude.go）
-                           claude -p --output-format json（続きなら --resume）、質問は stdin、10分で止める
+                           claude -p --output-format json（続きなら --resume）、質問は stdin、上限で止める
                          answer
                            session_id をスレッドの対応表に入れる → post が markdown_text でスレッドに投稿（Web API）
 ```

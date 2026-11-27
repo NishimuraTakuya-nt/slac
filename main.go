@@ -9,6 +9,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/sethvargo/go-envconfig/v2"
 	"github.com/slack-go/slack"
 	"github.com/slack-go/slack/slackevents"
 	"github.com/slack-go/slack/socketmode"
@@ -19,9 +20,9 @@ func main() {
 	// ctx が切れたらすぐシグナルの扱いを既定に戻す。RunContext の後片付けが固まっても、2回目の Ctrl+C で終われる。
 	context.AfterFunc(ctx, stop)
 
-	appToken, botToken, owner := os.Getenv("SLACK_APP_TOKEN"), os.Getenv("SLACK_BOT_TOKEN"), os.Getenv("SLACK_OWNER_ID")
-	if appToken == "" || botToken == "" || owner == "" {
-		slog.Error("環境変数 SLACK_APP_TOKEN、SLACK_BOT_TOKEN、SLACK_OWNER_ID を設定してください")
+	cfg, err := loadConfig(ctx, envconfig.OsLookuper())
+	if err != nil {
+		slog.Error("設定を読めませんでした。.env を確かめてください", "err", err)
 		os.Exit(1)
 	}
 
@@ -34,22 +35,23 @@ func main() {
 
 	// slack-go の既定の http.Client には期限がない。投稿が止まると全体のロックが外れないので、期限を付ける。
 	httpClient := &http.Client{Timeout: 30 * time.Second}
-	api := slack.New(botToken, slack.OptionAppLevelToken(appToken), slack.OptionHTTPClient(httpClient))
+	api := slack.New(cfg.SlackBotToken, slack.OptionAppLevelToken(cfg.SlackAppToken), slack.OptionHTTPClient(httpClient))
 	auth, err := api.AuthTestContext(ctx)
 	if err != nil {
 		slog.Error("auth.test に失敗しました。SLACK_BOT_TOKEN を確かめてください", "err", err)
 		os.Exit(1)
 	}
-	if auth.UserID == owner {
-		slog.Error("SLACK_OWNER_ID が Bot 自身の ID です。自分のメンバー ID を設定してください", "owner_id", owner)
+	if auth.UserID == cfg.OwnerID {
+		slog.Error("SLACK_OWNER_ID が Bot 自身の ID です。自分のメンバー ID を設定してください", "owner_id", cfg.OwnerID)
 		os.Exit(1)
 	}
 
 	sm := socketmode.New(api)
-	b := &bot{api: api, owner: owner, botID: auth.UserID, sessions: map[string]string{}}
+	b := &bot{api: api, owner: cfg.OwnerID, botID: auth.UserID, claude: cfg.Claude, sessions: map[string]string{}}
 	go b.receive(ctx, sm)
 
-	slog.Info("起動しました", "bot_user_id", auth.UserID, "owner_id", owner)
+	slog.Info("起動しました", "bot_user_id", auth.UserID, "owner_id", cfg.OwnerID,
+		"claude_timeout", cfg.Claude.Timeout, "claude_args", cfg.Claude.Args, "disallowed_tools", cfg.Claude.DisallowedTools)
 	// RunContext は切れても自分で張り直し、ctx が切れるか、トークンが無効などでやり直しても無駄なときだけ戻る（nil は返さない）。
 	err = sm.RunContext(ctx)
 	if ctx.Err() == nil {
