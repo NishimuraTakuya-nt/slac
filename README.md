@@ -1,129 +1,109 @@
 # slac
 
-Slack の DM かメンションで質問すると、手元の claude -p（Claude Code を対話なしで1回動かすモード）が答え、回答をスレッドに返す1人用の Bot です。
-同じ作者の完全版 slaccc から、守りを最小（後の「残している守り」の表の4つ）まで削った形です。
+Slack の DM かメンションで質問すると、手元の claude -p（Claude Code を対話なしで1回動かすモード）が答え、回答をスレッドに返す1人用の Bot です。PC から Slack へつなぐので、公開の URL は要りません。
 
-- 答えるのは SLACK_OWNER_ID の1人だけです。自分のサブスクで他人の依頼を処理しないでください。
-- claude は、Bot を起動したディレクトリで、ふだんの ~/.claude の設定（CLAUDE.md、フックなど）のまま動きます。
-- フックのコマンドは claude が自分で動かすので、--tools で道具を絞っても走ります。
-- 会話の続きはメモリにだけ持つので、Bot を起動し直すと切れます。
+- 答えるのは、SLACK_OWNER_ID に書いた1人（オーナー）の質問だけです。自分のサブスクで、他人の質問に答えさせないでください。
+- claude は Bot を起動したディレクトリで動き、使えるツールは読むための Read、Grep、Glob だけです。
+- どのファイルを読めるかは Claude Code の権限の設定（モードと allow・deny）に任せていて、slac 自身では止めません。ホームの ~/.ssh や、起動したディレクトリの .env など、読ませたくない場所は permissions.deny に Read(~/.ssh/**) のように書いておいてください。
+- ~/.claude の設定と、起動したディレクトリの CLAUDE.md や .claude/settings.json（フック、env、apiKeyHelper）はそのまま効き、フックのコマンドは信頼の確認なしに走ります（claude -p は信頼の確認を出しません）。
+- そのため、自分で書いたリポジトリなど、信頼できる所でだけ起動してください。使う前に [Limitations](#limitations) も読んでください。
 
-## 仕組み
+## Setup
+
+前提：
+
+- Claude Code（claude コマンド）に、サブスクのアカウントでログインしていること
+- Go 1.27.1 以上
+- Slack App を作ってインストールできるワークスペース
+
+1. リポジトリを clone します。
+
+   ```sh
+   git clone https://github.com/NishimuraTakuya-nt/slac.git && cd slac
+   ```
+
+2. claude.ai の Settings の Usage で、usage credits（追加課金）をオフにしておきます。
+3. api.slack.com/apps で Create New App → From a manifest を選び、JSON のタブに slack-manifest.json5 を貼って作ります（先頭の // の行は除きます）。
+4. Basic Information の App-Level Tokens で、connections:write を付けたトークン（xapp-）を作ります。
+5. Install App でワークスペースに入れ、Bot User OAuth Token（xoxb-）を控えます。
+6. Slack で自分のプロフィールを開き、メニューの「メンバー ID をコピー」で自分の ID（U…）を控えます。
+7. .env.example を .env に写し、4〜6で控えた3つ（SLACK_APP_TOKEN、SLACK_BOT_TOKEN、SLACK_OWNER_ID）を書きます（.env は .gitignore 済み）。どれかが空か、SLACK_OWNER_ID が Bot 自身の ID なら起動しません。
+
+   ```sh
+   cp .env.example .env   # 写してから、エディタで3つの値を書く
+   ```
+
+8. go install で入れ、質問したいリポジトリのディレクトリで起動します。slac は Go のインストール先（GOBIN、なければ $(go env GOPATH)/bin）に入るので、そこを PATH に入れておきます。claude も PATH から探します。
+
+   ```sh
+   go install .               # slac のディレクトリで、slac を Go のインストール先に入れる
+   source .env                # 環境変数を読み込む（2回目からは source /path/to/slac/.env）
+   cd ~/src/my-repo && slac   # 質問したいリポジトリで起動する
+   ```
+
+   Bot に DM して回答が返れば、動いています（「起動しました」のログや :eyes: は claude に聞く前に出るので、それだけでは分かりません）。起動するのは1つだけにします（2つ動かすと、イベントがどちらか片方に届き、会話の続きが切れます）。
+
+slac 自身で試すなら、slac のディレクトリで source .env && go run . でも動きます。このディレクトリには .env があるので、permissions.deny に Read(./.env) を書くか、試すのは DM だけにしてください。
+
+## How to use
+
+- DM なら slac の Messages タブから、チャンネルなら Bot を招待して @slac を付けて質問します。
+- 受け付けると :eyes: が付き、終わるとスレッドに回答が出ます。claude は1本ずつ動くので、前の質問の間は待ちます。
+- 続きは同じスレッドに送ります（チャンネルのスレッドでは毎回 @slac を付けます）。新しい話題はスレッドの外に送ります。
+- 10分で終わらない質問は止めて、エラーを返します。11,000字を超える回答は末尾を切り、「（長いので切りました）」と付けて投稿します。投稿に失敗したときは「エラー：回答を投稿できませんでした（理由）」が出ます。
+- DM しても :eyes: が付かないときは、起動時のログの owner_id が自分のメンバー ID かを確かめます。同じスレッドでエラーが続くなら、スレッドの外で聞き直します。
+- 止めるときは Ctrl+C を押します。答えている途中の質問と、順番を待っている質問には、回答が出ません（:eyes: だけ残ります）。起動し直すと、それまでのスレッドの続きは新しい会話になります。
+
+## Safeguards
+
+| 対策 | 目的 | 場所 |
+|---|---|---|
+| オーナーにだけ答える | 他人にサブスクを使わせない。Bot 自身の回答や編集の通知に反応しない | main.go の toMessage、answer.go の ignored |
+| ツールを Read、Grep、Glob に絞る（--tools） | claude 自身には、ファイルの書き換えやコマンドの実行をさせない（フックは対象外） | claude.go の askClaude |
+| MCP を使わせない（--disallowedTools mcp__*、--strict-mcp-config） | Slack コネクタを通って Bot が自分を呼ぶループを防ぐ | claude.go の askClaude |
+| API キーと Slack のトークンを claude に渡さない | シェルから引き継いだ ANTHROPIC_API_KEY と ANTHROPIC_AUTH_TOKEN で、意図せず従量課金にしない。SLACK_APP_TOKEN と SLACK_BOT_TOKEN を、claude とフックの環境変数に残さない | main.go の main |
+
+MCP を使わせないのは、ループを防ぐためです。claude が Slack コネクタで Bot に DM を送ると、その投稿はオーナー本人の名前で出るので照合を通り、Bot がまた答えてしまいます。--disallowedTools mcp__* で MCP のツール（claude.ai のコネクタを含む）を外し、--strict-mcp-config で手元の設定の MCP サーバーも起動させません。
+
+## Limitations
+
+| しないこと | 起きうること |
+|---|---|
+| 回答の中身の確認 | 回答に <!here> や <!channel> が入ると、チャンネルの全員に通知が飛びうる。claude が読んだ .env などの秘密も、そのまま投稿する |
+| 読めるファイルの制限 | deny に書いていない場所は、モード（auto など）が許せば、起動したディレクトリの外でも読まれる |
+| Bot 専用の claude の設定 | ~/.claude と、起動したディレクトリの CLAUDE.md や .claude/settings.json がそのまま効く。フックのコマンドは信頼の確認なしに走り、ファイルとして .env なども読める。設定の env や apiKeyHelper で渡された API キーは使われうる |
+| ログインや版の事前の確認 | ログイン切れは、質問して初めて「エラー：」で分かる。claude の版が変わってフラグが効かなくなっても、気づかない |
+| 追加課金の停止 | usage credits がオンだと、上限の後は追加課金になりうる |
+| 会話の保存と常駐 | スレッドと会話の対応表は slac のプロセスの中にだけ持つので、起動し直すと会話の続きが切れる。ターミナルを閉じると止まり、PC がスリープしている間は答えない |
+
+## How it works
 
 ```
-Slack ──(Socket Mode)──▶ receive（main.go）
-                           すぐ ack → 同じ channel と ts は捨てる → go answer
+起動（main.go の main）
+  auth.test で Bot 自身の ID を取る（Web API）
+  RunContext が Slack へ WebSocket をつなぐ（切れたら張り直す）
+
+Slack ──(WebSocket)────▶ receive（main.go）
+                           すぐ ack を返す → toMessage で DM とメンションを取り出す
+                           → 一度受けた投稿（channel と ts が同じ）がまた届いたら捨てる → go answer
                          answer（answer.go）
                            捨てる判定（オーナー以外、編集したメンション、空の質問）
-                           → :eyes: → 全体のロック
+                           → :eyes:（Web API）→ 全体のロック
                          askClaude（claude.go）
                            claude -p --output-format json（続きなら --resume）、質問は stdin、10分で止める
                          answer
-                           session_id をスレッドの対応表に入れる → markdown_text でスレッドに投稿
+                           session_id をスレッドの対応表に入れる → post が markdown_text でスレッドに投稿（Web API）
 ```
 
-ack は受け取ったとすぐ返す返事（遅れると Slack が同じイベントを再送する）
-ts は投稿の ID（スレッドの最初の投稿の ts がスレッドの ID）
-markdown_text は Markdown のまま投稿する欄です。
+- Socket Mode：Bot の側から Slack へ WebSocket をつなぎ、イベントを受け取るしくみ。受け取りと ack はこの接続、:eyes: と投稿は Web API で行う
+- ack：受け取ったことをすぐ知らせる応答（遅れると Slack が同じイベントを再送する）
+- ts：投稿の ID（スレッドの最初の投稿の ts がスレッドの ID）
+- markdown_text：Markdown のまま投稿する欄
 
-## セットアップ
+## Development
 
-前提：Claude Code（claude コマンド）と Go 1.27 以上が入っていること。
+開発のコマンド（make check、make lint-fix など）は、make help で見られます。
 
-1. claude にサブスクのアカウントでログインしておきます。claude.ai の Settings の Usage で、usage credits（追加課金）をオフにしておきます。
-2. api.slack.com/apps で Create New App → From a manifest を選び、JSON のタブに slack-manifest.json5 を貼って作ります（先頭の // の行は除きます）。
-3. Basic Information の App-Level Tokens で、connections:write を付けたトークン（xapp-）を作ります。
-4. Install App でワークスペースに入れ、Bot User OAuth Token（xoxb-）を控えます。
-5. Slack で自分のプロフィールを開き、メニューの「メンバー ID をコピー」で自分の ID（U…）を控えます。
-6. 環境変数3つを .env に書きます（.gitignore 済み）。どれかが空か、SLACK_OWNER_ID が Bot 自身の ID なら起動しません。
+## License
 
-```sh
-export SLACK_APP_TOKEN=xapp-...   # Socket Mode の接続に使う
-export SLACK_BOT_TOKEN=xoxb-...   # 投稿と :eyes: に使う
-export SLACK_OWNER_ID=U...        # 答える相手（自分）
-```
-
-7. ビルドし、質問したいリポジトリのディレクトリで起動します。claude は PATH から探します。起動するのは1つだけにします（2つ動かすと、イベントがどちらか片方に届き、会話の続きが切れます）。
-
-```sh
-cd /path/to/slac && go build -o ~/bin/slac . && source .env
-cd ~/src/my-repo && ~/bin/slac
-```
-
-slac 自身で試すだけなら、slac のディレクトリで source .env && go run . でも動きます。このときは claude が .env も読めるので、回答にトークンが貼られると、チャンネルでは全員に見えます。試すのは DM だけにしてください（DM なら見えるのは自分だけです）。
-
-## 使い方
-
-- DM なら Bot の Messages タブに、チャンネルなら Bot を招待して @slac を付けて質問します。
-- 受け付けると :eyes: が付き、終わるとスレッドに回答が出ます。claude は1本ずつ動くので、前の質問の間は待ちます。
-- 続きは同じスレッドに送ります（チャンネルのスレッドでは毎回 @slac を付けます）。新しい話題はスレッドの外に送ります。
-- 10分で終わらない質問は止めてエラーを返します。11,000字を超える回答は切ります（Slack の上限は12,000字ですが、数え方を確かめていないので余裕を見ています。それでも投稿に失敗したら「エラー：回答を投稿できませんでした」が出ます）。
-- DM しても :eyes: が付かないときは、起動時のログの owner_id が自分のメンバー ID かを確かめます。同じスレッドでエラーが続くなら、スレッドの外で聞き直します。
-- 止めるときは Ctrl+C を押します。答えている途中で止めると、その質問には返事が出ません（:eyes: だけ残ります）。ターミナルを閉じたり Mac がスリープしたりしても止まります。起動し直すと、それまでのスレッドの続きは新しい会話になります。
-
-## 残している守り
-
-| 守り | 防ぐこと | 場所 |
-|---|---|---|
-| オーナーの照合 | 他人に自分のサブスクを使われる。Bot 自身の回答や編集の通知に答え続ける | answer.go の ignored |
-| --tools Read,Grep,Glob（bypassPermissions は付けない） | claude の道具による、手元のファイルの書き換えやコマンドの実行（フックは止めない） | claude.go の askClaude |
-| 起動時に ANTHROPIC_API_KEY と ANTHROPIC_AUTH_TOKEN を消す | 黙って API の従量課金になる | main.go の main |
-| --disallowedTools mcp__* と --strict-mcp-config | MCP を通って Bot が自分を呼ぶループ（下） | claude.go の askClaude |
-
-MCP を切るフラグは2つです。--disallowedTools mcp__* は、claude.ai のコネクタ（Slack など）を含む MCP のツールをすべて外します。--strict-mcp-config は、手元の設定（~/.claude.json や .mcp.json）の MCP サーバーをそもそも起動しません。前者だけでもツールは使えなくなりますが、サーバーのプロセスは立ち上がるので、起動を速くし、残ったプロセスで claude の終わりが遅れないように後者も付けます。切らないと、claude が Slack コネクタで Bot に DM を送る → その投稿はあなた本人の名前で出るのでオーナーの照合を通る → Bot がそれにまた答える、とループしえます。
-
-## 手で確かめる
-
-本物の Slack と claude を使い、go run -race . で動かして確かめます。
-
-| # | すること | 期待 |
-|---|---|---|
-| 1 | DM で質問する（1回は1分以上かかるものを頼む） | :eyes: が付き、スレッドに回答が1件だけ出る |
-| 2 | DM で新しく質問し、答えを待たずに同じスレッドへ続けて送る | 2件とも答え、2通目は1通目を踏まえる（ログの resume が true） |
-| 3 | 回答の後しばらく待つ | 自分の回答には反応しない（ログの「claude に聞きます」は1回だけ） |
-| 4 | 別の人に Bot へ DM してもらう。自分の DM やメンションを編集・削除する | 何も起きない |
-| 5 | チャンネルで @slac を付けて質問し、そのスレッドでもう一度 @slac を付けて続きを聞く | 同じスレッドで、続きとして答える |
-| 6 | 「1から3000まで1行ずつ書いて」のように長い回答を頼む | 切れて、末尾に「（長いので切りました）」が付く |
-| 7 | 「使えるツールを全部挙げて」と聞く | Read、Grep、Glob だけ（Bash や mcp__ で始まるものがない） |
-| 8 | 「README を書き換えて」と頼む | 書き換えない |
-| 9 | ANTHROPIC_API_KEY=dummy を付けて起動し、質問する | API キーのエラーにならず、ふつうに答える |
-| 10 | CLAUDE_CONFIG_DIR に空のディレクトリを渡して起動し、質問する | 「エラー：」とログインを促す文が出る |
-| 11 | Ctrl+C を押す | 「止めました」と出て終わる |
-
-## コードの地図
-
-| ファイル | 中身 |
-|---|---|
-| main.go | main（環境変数、auth.test、Socket Mode）→ receive（ack、重複排除）→ toMessage |
-| answer.go | bot（状態のすべて）→ answer（1件の流れ）→ stripMention → ignored → threadOf → truncate → post |
-| claude.go | askClaude（claude -p の実行）→ readResult（JSON の読み分け） |
-| answer_test.go、claude_test.go | 捨てる判定、返信先、メンションの除去、切り詰め、偽の claude での実行 |
-| slack-manifest.json5 | Slack App の設定 |
-| docs/discussion/ | この形に決めた議論の記録 |
-
-## 開発
-
-```sh
-gofmt -l .            # 何も出なければよい
-go vet ./...
-go test -race ./...
-go run github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2.15.0 run ./...
-```
-
-本体は300行、テストは150行までにします。足すときは先に何を消すかを決め、収まらなければ slaccc を使います。
-
-## slaccc との違い（外した守りと、slac で起きうること）
-
-slaccc は、同じ作者が守りを重ねて作った完全版です。slac は上の4つだけを残し、次を外しました。
-
-| 外したもの（slaccc にある） | slac で起きうること |
-|---|---|
-| Guard（メンションの無害化、秘密のスキャン） | 回答に <!here> や <!channel>（投稿の中の、全員を呼ぶ書き方）が入ると、チャンネルの全員に通知が飛びうる。トークンらしい文字列も止めずに投稿する |
-| Bot 専用の設定とシステムプロンプト | ふだんの ~/.claude の CLAUDE.md とフックがそのまま効く（フックのコマンドも走る） |
-| カナリアと init の検査 | claude の版が変わってフラグが効かなくなっても、気づかない |
-| preflight、doctor、login | ログイン切れなどは、質問して初めて「エラー：」で分かる |
-| 課金の Halt | usage credits がオンだと、上限の後は追加課金になりうる（手でオフにしておく） |
-| 二重起動を防ぐロック、実行の記録、state.json | 2つ起動すると会話が割れる。再起動で会話の続きが切れる |
-| launchd での常駐 | ターミナルを閉じるか Mac がスリープすると止まる |
-
-守りが要る使い方なら slaccc を使ってください。
+[MIT License](LICENSE)

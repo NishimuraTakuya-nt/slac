@@ -19,14 +19,17 @@ func main() {
 	// ctx が切れたらすぐシグナルの扱いを既定に戻す。RunContext の後片付けが固まっても、2回目の Ctrl+C で終われる。
 	context.AfterFunc(ctx, stop)
 
-	// claude -p はこの2つのどちらかがあれば必ずそれを使い、API の従量課金になる。サブスクのログインで動かすため、子に引き継ぐ前に消す。
-	_ = os.Unsetenv("ANTHROPIC_API_KEY")
-	_ = os.Unsetenv("ANTHROPIC_AUTH_TOKEN")
-
 	appToken, botToken, owner := os.Getenv("SLACK_APP_TOKEN"), os.Getenv("SLACK_BOT_TOKEN"), os.Getenv("SLACK_OWNER_ID")
 	if appToken == "" || botToken == "" || owner == "" {
 		slog.Error("環境変数 SLACK_APP_TOKEN、SLACK_BOT_TOKEN、SLACK_OWNER_ID を設定してください")
 		os.Exit(1)
+	}
+
+	// claude に引き継ぐ前に消す。
+	// - ANTHROPIC_*：あると claude -p はサブスクではなく従量課金で動く。
+	// - SLACK_*_TOKEN：残すと、claude が起動するフックからも読めてしまう。slack-go には引数で渡したので、もう要らない。
+	for _, k := range []string{"ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "SLACK_APP_TOKEN", "SLACK_BOT_TOKEN"} {
+		_ = os.Unsetenv(k)
 	}
 
 	// slack-go の既定の http.Client には期限がない。投稿が止まると全体のロックが外れないので、期限を付ける。
