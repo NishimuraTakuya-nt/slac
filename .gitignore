@@ -1,0 +1,6 @@
+# go build でできるバイナリ
+/slac
+
+# トークンを書いた環境変数のファイル
+.env
+/docs/discussion/

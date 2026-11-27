@@ -1,0 +1,44 @@
+// slac の Slack App のマニフェスト。api.slack.com/apps の「Create New App」→「From a manifest」で JSON を選び、
+// この // の行を除いて貼る。Socket Mode のアプリレベルトークン（connections:write）はここに書けないので、作った後に
+// Basic Information の App-Level Tokens で作る。
+{
+  "display_information": {
+    "name": "slac",
+    "description": "手元の claude -p に質問を渡し、回答をスレッドに返す1人用の Bot"
+  },
+  "features": {
+    "app_home": {
+      "home_tab_enabled": false,
+      "messages_tab_enabled": true,
+      "messages_tab_read_only_enabled": false
+    },
+    "bot_user": {
+      "display_name": "slac",
+      "always_online": false
+    }
+  },
+  "oauth_config": {
+    "scopes": {
+      "bot": [
+        "app_mentions:read",
+        "chat:write",
+        "im:history",
+        "reactions:write"
+      ]
+    }
+  },
+  "settings": {
+    "event_subscriptions": {
+      "bot_events": [
+        "app_mention",
+        "message.im"
+      ]
+    },
+    "interactivity": {
+      "is_enabled": false
+    },
+    "org_deploy_enabled": false,
+    "socket_mode_enabled": true,
+    "token_rotation_enabled": false
+  }
+}
