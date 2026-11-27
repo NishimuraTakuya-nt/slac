@@ -1,4 +1,6 @@
-package main
+// Package claude は、claude -p を1回ずつ動かし、出力の JSON から回答と session_id を読む。Slack のことは知らない。
+// os/exec で claude を起動するのは、このパッケージだけ。
+package claude
 
 import (
 	"cmp"
@@ -6,40 +8,70 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
 	"os/exec"
 	"slices"
 	"strings"
 	"time"
 )
 
-// slackSendTools は、設定に関係なく常に拒否する Slack コネクタの送るツール。コネクタは本人として投稿するので、
-// 照合を通って Bot がまた答え、ループになりうる。
+// slackSendTools は、設定に関係なく常に拒否する Slack コネクタの送るツール。
+// コネクタは本人として投稿するので、照合を通って Bot がまた答え、ループになりうる。
 var slackSendTools = []string{
 	"mcp__claude_ai_Slack__slack_send_message",
 	"mcp__claude_ai_Slack__slack_schedule_message",
 }
 
-// askClaude は、起動したディレクトリで claude -p を1回動かし、回答と、この会話の session_id を返す。
+// Options は、claude -p の動かし方。
+type Options struct {
+	Timeout         time.Duration // 1回の上限。固まった claude が、呼び出し側のロックを握り続けないため
+	Args            []string      // claude に足す引数。slac が付ける引数の後ろに付ける
+	DisallowedTools []string      // Slack の送るツールに足して拒否するツール
+}
+
+// Client は、Options のとおりに claude -p を動かす。
+type Client struct {
+	opts Options
+}
+
+// reservedArgs は、slac が自分で付ける引数（と、会話の扱いを変える引数）。
+// opts.Args で上書きすると、出力の JSON が読めなくなったり、Slack の送るツールの拒否が外れたり、会話の続きが崩れたりするので、書けないようにする。
+var reservedArgs = []string{
+	"-p", "--print", "--output-format", "--disallowedTools", "--disallowed-tools", "--permission-prompts",
+	"-r", "--resume", "-c", "--continue", "--session-id",
+}
+
+// New は、opts で claude -p を動かす Client を返す。opts.Args に reservedArgs があればエラーを返す。
+func New(opts Options) (*Client, error) {
+	for _, a := range opts.Args {
+		if name, _, _ := strings.Cut(a, "="); slices.Contains(reservedArgs, name) {
+			return nil, fmt.Errorf("claude arg %s is set by slac and cannot be overridden", name)
+		}
+	}
+	return &Client{opts: opts}, nil
+}
+
+// Ask は、起動したディレクトリで claude -p を1回動かし、回答と、この会話の session_id を返す。
 // sessionID があれば続き。エラーは、claude の失敗なら result か stderr の文、時間切れなら context.DeadlineExceeded。
-func askClaude(ctx context.Context, cc claudeConfig, question, sessionID string) (reply, newSessionID string, err error) {
-	// 上限を付けるのは、固まった claude が全体のロックを握り続けないため。
-	ctx, cancel := context.WithTimeout(ctx, cc.Timeout)
+func (c *Client) Ask(ctx context.Context, question, sessionID string) (reply, newSessionID string, err error) {
+	ctx, cancel := context.WithTimeout(ctx, c.opts.Timeout)
 	defer cancel()
 
 	// 権限は、ふだんの Claude Code と同じ設定（モード、allow・deny、サンドボックス、MCP）に従う。足すのは slac ならではの2つだけ。
-	// - --disallowedTools：Slack コネクタの送るツールと、設定で足したツールを拒否する。
-	// - --permission-prompts none：確認が要る操作は、答える人がいないので待たずに拒否する（それ以外はモードが決める）。
 	args := []string{
 		"-p",
 		"--output-format", "json",
-		"--disallowedTools", strings.Join(slices.Concat(slackSendTools, cc.DisallowedTools), ","),
+		"--disallowedTools", strings.Join(slices.Concat(slackSendTools, c.opts.DisallowedTools), ","),
 		"--permission-prompts", "none",
 	}
-	args = append(args, cc.Args...)
+	args = append(args, c.opts.Args...)
 	if sessionID != "" {
 		args = append(args, "--resume", sessionID)
 	}
 	cmd := exec.CommandContext(ctx, "claude", args...)
+	// 止めるときは SIGKILL ではなく SIGINT を送る。SIGKILL だと claude だけが死に、claude が Bash で動かしていたコマンドが残る。
+	// SIGINT なら claude が子を片付けてから終わる（JSON は出さない）。止まらなければ WaitDelay の後に Go が SIGKILL を送る。
+	cmd.Cancel = func() error { return cmd.Process.Signal(os.Interrupt) }
 	cmd.Stdin = strings.NewReader(question) // argv に入れると「-」で始まる質問がフラグに読まれる
 	// claude が起動したプロセスがパイプを握ったままだと、claude を止めても Wait が戻らず、ロックが外れない。
 	cmd.WaitDelay = 10 * time.Second

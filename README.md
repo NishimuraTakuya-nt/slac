@@ -23,7 +23,7 @@ Slack の DM かメンションで質問すると、手元の claude -p（Claude
    ```
 
 2. claude.ai の Settings の Usage で、usage credits（追加課金）をオフにしておきます。
-3. api.slack.com/apps で Create New App → From a manifest を選び、JSON のタブに slack-manifest.json5 を貼って作ります（先頭の // の行は除きます）。
+3. api.slack.com/apps で Create New App → From a manifest を選び、JSON のタブに docs/slack-manifest.json5 を貼って作ります（先頭の // の行は除きます）。
 4. Basic Information の App-Level Tokens で、connections:write を付けたトークン（xapp-）を作ります。
 5. Install App でワークスペースに入れ、Bot User OAuth Token（xoxb-）を控えます。
 6. Slack で自分のプロフィールを開き、メニューの「メンバー ID をコピー」で自分の ID（U…）を控えます。
@@ -36,14 +36,13 @@ Slack の DM かメンションで質問すると、手元の claude -p（Claude
 8. go install で入れ、質問したいリポジトリのディレクトリで起動します。slac は Go のインストール先（GOBIN、なければ $(go env GOPATH)/bin）に入るので、そこを PATH に入れておきます。claude も PATH から探します。
 
    ```sh
-   go install .               # slac のディレクトリで、slac を Go のインストール先に入れる
-   source .env                # 環境変数を読み込む（2回目からは source /path/to/slac/.env）
-   cd ~/src/my-repo && slac   # 質問したいリポジトリで起動する
+   go install .
+   cd ~/src/my-repo && (source /path/to/slac/.env && slac)
    ```
 
    Bot に DM して回答が返れば、動いています（「起動しました」のログや :eyes: は claude に聞く前に出るので、それだけでは分かりません）。起動するのは1つだけにします（2つ動かすと、イベントがどちらか片方に届き、会話の続きが切れます）。
 
-slac 自身で試すなら、slac のディレクトリで source .env && go run . でも動きます。このディレクトリには .env があるので、permissions.deny と sandbox.filesystem.denyRead で .env を読めないようにしておくか、試すのは DM だけにしてください。
+slac 自身で試すなら、slac のディレクトリで (source .env && go run .) でも動きます。このディレクトリには .env があるので、permissions.deny と sandbox.filesystem.denyRead で .env を読めないようにしておくか、試すのは DM だけにしてください。
 
 ## How to use
 
@@ -52,7 +51,7 @@ slac 自身で試すなら、slac のディレクトリで source .env && go run
 - 続きは同じスレッドに送ります（チャンネルのスレッドでは毎回 @slac を付けます）。新しい話題はスレッドの外に送ります。
 - 上限（既定は10分）までに終わらない質問は止めて、エラーを返します。11,000字を超える回答は末尾を切り、「（長いので切りました）」と付けて投稿します。投稿に失敗したときは「エラー：回答を投稿できませんでした（理由）」が出ます。
 - DM しても :eyes: が付かないときは、起動時のログの owner_id が自分のメンバー ID かを確かめます。同じスレッドでエラーが続くなら、スレッドの外で聞き直します。
-- 止めるときは Ctrl+C を押します。答えている途中の質問と、順番を待っている質問には、回答が出ません（:eyes: だけ残ります）。起動し直すと、それまでのスレッドの続きは新しい会話になります。
+- 止めるときは Ctrl+C を押します。答えている途中の質問と、順番を待っている質問には、回答が出ません（:eyes: だけ残ります）。起動し直すと、それまでのスレッドの続きは新しい session になります。
 
 ## Configuration
 
@@ -64,7 +63,7 @@ slac 自身で試すなら、slac のディレクトリで source .env && go run
 | SLACK_BOT_TOKEN | ○ | | Bot User OAuth Token（xoxb-） |
 | SLACK_OWNER_ID | ○ | | 答える相手のメンバー ID（U…） |
 | SLAC_CLAUDE_TIMEOUT | | 10m | claude 1回の上限。15m、90s のように書く |
-| SLAC_CLAUDE_ARGS | | なし | claude に足す引数をカンマ区切りで（例：--model,opus）。slac が付ける -p、--output-format、--disallowedTools、--permission-prompts、--resume は書かない |
+| SLAC_CLAUDE_ARGS | | なし | claude に足す引数をカンマ区切りで（例：--model,opus）。slac が付ける -p、--output-format、--disallowedTools、--permission-prompts、--resume など、会話の扱いを変える --continue、--session-id を書くと起動しない |
 | SLAC_DISALLOWED_TOOLS | | なし | 拒否するツールをカンマ区切りで。Slack コネクタの送るツールは、書かなくても常に拒否する |
 
 一覧はカンマで区切るので、カンマを含む値（長い文など）は SLAC_CLAUDE_ARGS では渡せません。
@@ -73,9 +72,9 @@ slac 自身で試すなら、slac のディレクトリで source .env && go run
 
 | 対策 | 目的 | 場所 |
 |---|---|---|
-| オーナーにだけ答える | 他人にサブスクを使わせない。Bot 自身の回答や編集の通知に反応しない | main.go の toMessage、answer.go の ignored |
-| Slack コネクタの送るツールを使わせない（--disallowedTools） | Slack コネクタを通って Bot が自分を呼ぶループを防ぐ | claude.go の askClaude |
-| 確認が要る操作は、待たずに拒否する（--permission-prompts none） | 答える人のいない確認で、時間切れまで止まらないようにする（それ以外はモードが決める） | claude.go の askClaude |
+| オーナーにだけ答える | 他人にサブスクを使わせない。Bot 自身の回答や編集の通知に反応しない | internal/slackio の toMessage、internal/bot の ignored |
+| Slack コネクタの送るツールを使わせない（--disallowedTools） | Slack コネクタを通って Bot が自分を呼ぶループを防ぐ | internal/claude の Ask |
+| 確認が要る操作は、待たずに拒否する（--permission-prompts none） | 答える人のいない確認で、時間切れまで止まらないようにする（それ以外はモードが決める） | internal/claude の Ask |
 | API キーと Slack のトークンを claude に渡さない | シェルから引き継いだ ANTHROPIC_API_KEY と ANTHROPIC_AUTH_TOKEN で、意図せず従量課金にしない。SLACK_APP_TOKEN と SLACK_BOT_TOKEN を、claude とフックの環境変数に残さない | main.go の main |
 
 Slack コネクタの送るツールを使わせないのは、ループを防ぐためです。claude がコネクタでスレッドや Bot に投稿すると、その投稿はオーナー本人の名前で出るので照合を通り、Bot がまた答えてしまいます。拒否するのは claude.ai の Slack コネクタの slack_send_message と slack_schedule_message だけで、Slack の検索や読み取りなど、ほかの MCP のツールはふだんどおり使えます。
@@ -94,21 +93,29 @@ Slack コネクタの送るツールを使わせないのは、ループを防�
 ## How it works
 
 ```
-起動（main.go の main）
-  auth.test で Bot 自身の ID を取る（Web API）
-  RunContext が Slack へ WebSocket をつなぐ（切れたら張り直す）
+起動（main.go）
+  config.Load で設定を読む → slackio.New → BotUserID（auth.test、Web API）で Bot 自身の ID を取る
+  → claude.New → bot.New → slackio の Run が Slack へ WebSocket をつなぐ（切れたら張り直す）
 
-Slack ──(WebSocket)────▶ receive（main.go）
-                           すぐ ack を返す → toMessage で DM とメンションを取り出す
-                           → 一度受けた投稿（channel と ts が同じ）がまた届いたら捨てる → go answer
-                         answer（answer.go）
+Slack ──(WebSocket)────▶ slackio の receive
+                           すぐ ack を返す → toMessage で DM とメンションを bot.Message にする
+                           → 一度受けた投稿（channel と ts が同じ）がまた届いたら捨てる → go bot.Handle
+                         bot の Handle
                            捨てる判定（オーナー以外、編集したメンション、空の質問）
-                           → :eyes:（Web API）→ 全体のロック
-                         askClaude（claude.go）
+                           → :eyes:（Poster.React）→ 全体のロック
+                         claude の Ask（bot から見ると Asker）
                            claude -p --output-format json（続きなら --resume）、質問は stdin、上限で止める
-                         answer
-                           session_id をスレッドの対応表に入れる → post が markdown_text でスレッドに投稿（Web API）
+                         bot の Handle
+                           session_id をスレッドの対応表に入れる → Poster.Post（slackio が markdown_text で投稿、Web API）
 ```
+
+| パッケージ | 役目 |
+|---|---|
+| main.go | 設定を読み、部品を作ってつなぐだけ |
+| internal/config | 設定（環境変数の名前を知っているのはここだけ） |
+| internal/slackio | slack-go を使う唯一の場所（接続、受信と変換、投稿、リアクション） |
+| internal/claude | claude -p を起動する唯一の場所（引数、実行、出力の読み取り） |
+| internal/bot | 中核（捨てる判定、スレッドと会話の対応、ロック）。Slack も claude も知らず、Poster と Asker だけを見る |
 
 - Socket Mode：Bot の側から Slack へ WebSocket をつなぎ、イベントを受け取るしくみ。受け取りと ack はこの接続、:eyes: と投稿は Web API で行う
 - ack：受け取ったことをすぐ知らせる応答（遅れると Slack が同じイベントを再送する）

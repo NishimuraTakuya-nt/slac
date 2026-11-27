@@ -1,17 +1,27 @@
-package main
+package claude
 
 import (
+	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"testing"
 	"time"
 )
 
-// fakeClaude は、PATH の先頭に置く偽の claude（askClaude は呼ぶたびに PATH から claude を探す）。
-// 引数（1行に1つ）と stdin を FAKE_DIR に書き、FAKE_STDOUT と FAKE_STDERR を出して、FAKE_EXIT で終わる。
+// fakeClaude は、PATH の先頭に置く偽の claude（Ask は呼ぶたびに PATH から claude を探す）。
+// 引数（1行に1つ）と stdin を FAKE_DIR に書き、FAKE_SLEEP があればその秒数だけ待ち、
+// FAKE_STDOUT と FAKE_STDERR を出して、FAKE_EXIT で終わる。
+// 本物と同じく、SIGINT を受けたら子（sleep）を片付け、何も出さずに終わる。
 const fakeClaude = `#!/bin/sh
+trap 'kill $pid 2>/dev/null; echo INT > "$FAKE_DIR/signal"; exit 0' INT
 printf '%s\n' "$@" > "$FAKE_DIR/args"
 cat > "$FAKE_DIR/stdin"
+if [ -n "$FAKE_SLEEP" ]; then
+	sleep "$FAKE_SLEEP" >/dev/null 2>&1 &
+	pid=$!
+	wait $pid
+fi
 printf '%s' "$FAKE_STDOUT"
 printf '%s' "$FAKE_STDERR" >&2
 exit "$FAKE_EXIT"
@@ -37,10 +47,20 @@ func installFakeClaude(t *testing.T) string {
 	return dir
 }
 
-// TestAskClaude は、claude に渡す引数と stdin、出力の JSON と失敗の読み分けを確かめる。
-func TestAskClaude(t *testing.T) {
+// mustNew は、New が失敗したらテストを止める。
+func mustNew(t *testing.T, opts Options) *Client {
+	t.Helper()
+	c, err := New(opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return c
+}
+
+// TestAsk は、claude に渡す引数と stdin、出力の JSON と失敗の読み分けを確かめる。
+func TestAsk(t *testing.T) {
 	dir := installFakeClaude(t)
-	cc := claudeConfig{Timeout: time.Minute}
+	cc := Options{Timeout: time.Minute}
 
 	tests := []struct{ name, sessionID, stdout, stderr, exit, wantReply, wantSession, wantErr string }{
 		{name: "新しい会話", stdout: okJSON, exit: "0", wantReply: "答えです", wantSession: "s-1"},
@@ -58,7 +78,7 @@ func TestAskClaude(t *testing.T) {
 			t.Setenv("FAKE_STDERR", tt.stderr)
 			t.Setenv("FAKE_EXIT", tt.exit)
 
-			reply, session, err := askClaude(t.Context(), cc, "-質問です", tt.sessionID)
+			reply, session, err := mustNew(t, cc).Ask(t.Context(), "-質問です", tt.sessionID)
 			if reply != tt.wantReply || session != tt.wantSession {
 				t.Errorf("got (%q, %q), want (%q, %q)", reply, session, tt.wantReply, tt.wantSession)
 			}
@@ -83,15 +103,15 @@ func TestAskClaude(t *testing.T) {
 	}
 }
 
-// TestAskClaudeConfig は、設定で足したツールと引数が、Slack の送るツールの拒否を消さずに付くことを確かめる。
-func TestAskClaudeConfig(t *testing.T) {
+// TestAskOptions は、設定で足したツールと引数が、Slack の送るツールの拒否を消さずに付くことを確かめる。
+func TestAskOptions(t *testing.T) {
 	dir := installFakeClaude(t)
 	t.Setenv("FAKE_STDOUT", okJSON)
 	t.Setenv("FAKE_STDERR", "")
 	t.Setenv("FAKE_EXIT", "0")
-	cc := claudeConfig{Timeout: time.Minute, Args: []string{"--model", "opus"}, DisallowedTools: []string{"Bash"}}
+	cc := Options{Timeout: time.Minute, Args: []string{"--model", "opus"}, DisallowedTools: []string{"Bash"}}
 
-	if _, _, err := askClaude(t.Context(), cc, "質問です", "s-1"); err != nil {
+	if _, _, err := mustNew(t, cc).Ask(t.Context(), "質問です", "s-1"); err != nil {
 		t.Fatal(err)
 	}
 	want := "-p\n--output-format\njson\n" +
@@ -99,5 +119,36 @@ func TestAskClaudeConfig(t *testing.T) {
 		"--permission-prompts\nnone\n--model\nopus\n--resume\ns-1\n"
 	if args, _ := os.ReadFile(filepath.Join(dir, "args")); string(args) != want {
 		t.Errorf("args = %q, want %q", args, want)
+	}
+}
+
+// TestAskTimeout は、上限を過ぎたら claude に SIGINT を送り、context.DeadlineExceeded を返すことを確かめる。
+// SIGKILL を送ると、claude が Bash で動かしていたコマンドが残る。
+func TestAskTimeout(t *testing.T) {
+	dir := installFakeClaude(t)
+	t.Setenv("FAKE_SLEEP", "30")
+	t.Setenv("FAKE_STDOUT", okJSON) // 止まらなければ、答えを出してしまう
+	t.Setenv("FAKE_STDERR", "")
+	t.Setenv("FAKE_EXIT", "0")
+
+	// 上限は、偽の claude が trap を張り終える時間より十分長く（テストを並べて負荷が高いと、sh の起動が遅れる）。
+	_, _, err := mustNew(t, Options{Timeout: 2 * time.Second}).Ask(t.Context(), "質問です", "")
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Errorf("err = %v, want context.DeadlineExceeded", err)
+	}
+	if sig, _ := os.ReadFile(filepath.Join(dir, "signal")); string(sig) != "INT\n" {
+		t.Errorf("signal = %q, want SIGINT", sig)
+	}
+}
+
+// TestNewReservedArgs は、slac が付ける引数を Options.Args で上書きできないことを確かめる。
+func TestNewReservedArgs(t *testing.T) {
+	for _, args := range [][]string{{"--output-format", "text"}, {"--resume=s-1"}, {"-p"}, {"--disallowed-tools", "Read"}} {
+		if _, err := New(Options{Timeout: time.Minute, Args: args}); err == nil {
+			t.Errorf("New(%q) = nil error, want an error", args)
+		}
+	}
+	if _, err := New(Options{Timeout: time.Minute, Args: []string{"--model", "opus"}}); err != nil {
+		t.Errorf("New(--model opus) = %v, want nil", err)
 	}
 }

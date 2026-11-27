@@ -1,0 +1,120 @@
+// Package slackio は、slack-go を使う唯一のパッケージ。
+// Socket Mode でつなぎ、DM とメンションを bot.Message にして渡し、bot.Poster として投稿とリアクションをする。
+package slackio
+
+import (
+	"context"
+	"log/slog"
+	"net/http"
+	"time"
+
+	"github.com/slack-go/slack"
+	"github.com/slack-go/slack/slackevents"
+	"github.com/slack-go/slack/socketmode"
+
+	"github.com/NishimuraTakuya-nt/slac/internal/bot"
+)
+
+const (
+	// maxTextRunes は、投稿する文の上限。markdown_text は12,000字までだが、数え方を確かめていないので余裕を見る。
+	// UTF-16 で数えるなら絵文字の多い文は超えうるが、そのときは Post がエラーを返す。
+	maxTextRunes = 11000
+	cutNote      = "\n\n（長いので切りました）"
+)
+
+// Conn は、Slack とのつながり。
+type Conn struct {
+	api *slack.Client
+	sm  *socketmode.Client
+}
+
+// New は、appToken（xapp-）で Socket Mode につなぎ、botToken（xoxb-）で Web API を呼ぶ Conn を返す。
+func New(appToken, botToken string) *Conn {
+	// slack-go の既定の http.Client には期限がない。投稿が止まると Bot の全体のロックが外れないので、期限を付ける。
+	httpClient := &http.Client{Timeout: 30 * time.Second}
+	api := slack.New(botToken, slack.OptionAppLevelToken(appToken), slack.OptionHTTPClient(httpClient))
+	return &Conn{api: api, sm: socketmode.New(api)}
+}
+
+// BotUserID は、auth.test で Bot 自身のユーザー ID を返す。トークンの誤りもここで分かる。
+func (c *Conn) BotUserID(ctx context.Context) (string, error) {
+	auth, err := c.api.AuthTestContext(ctx)
+	if err != nil {
+		return "", err
+	}
+	return auth.UserID, nil
+}
+
+// Run は、Socket Mode でつなぎ、届いた DM とメンションを1件ずつ goroutine で handle に渡す。
+// 切れても自分で張り直し、ctx が切れるか、トークンが無効などでやり直しても無駄なときだけ戻る（nil は返さない）。
+func (c *Conn) Run(ctx context.Context, handle func(context.Context, bot.Message)) error {
+	go c.receive(ctx, handle)
+	return c.sm.RunContext(ctx)
+}
+
+// receive は、ctx が切れるまで Socket Mode のイベントを読み、DM とメンションを1件ずつ handle に渡す。
+func (c *Conn) receive(ctx context.Context, handle func(context.Context, bot.Message)) {
+	// seen は、受け取った投稿の channel と ts。Slack が同じイベントを再送しても、二度答えないため。
+	// このループの中だけで使うので、ロックは要らない。
+	seen := map[string]bool{}
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case evt := <-c.sm.Events:
+			// トークンの種類の誤り（xapp- の欄に xoxb- など）は、slack-go が張り直しを黙って続けるので、ここでログに出す。
+			if ce, ok := evt.Data.(*slack.ConnectionErrorEvent); ok {
+				slog.Warn("Slack につなげませんでした。待ってからつなぎ直します", "attempt", ce.Attempt, "backoff", ce.Backoff, "err", ce.ErrorObj)
+				continue
+			}
+			ev, ok := evt.Data.(slackevents.EventsAPIEvent)
+			if !ok {
+				// hello や切断などは slack-go が扱う。Data がこの型になるのは events_api のときだけ。
+				continue
+			}
+			if err := c.sm.Ack(*evt.Request); err != nil {
+				slog.Warn("ack を送れませんでした", "err", err)
+			}
+			m, ok := toMessage(ev.InnerEvent.Data)
+			if key := m.Channel + "/" + m.TS; ok && !seen[key] {
+				seen[key] = true
+				go handle(ctx, m)
+			}
+		}
+	}
+}
+
+// toMessage は、Events API の内側のイベントから DM かメンションを取り出す。どちらでもなければ ok は false。
+// 照合と本文には e.User と e.Text を使い、e.Message.User は使わない。
+// message_changed などの通知では e.User は空だが e.Message.User は本人なので、それを使うと編集やリンク展開のたびにまた答えてしまう。
+func toMessage(inner any) (m bot.Message, ok bool) {
+	switch e := inner.(type) {
+	case *slackevents.AppMentionEvent:
+		return bot.Message{Channel: e.Channel, TS: e.TimeStamp, ThreadTS: e.ThreadTimeStamp,
+			User: e.User, Text: e.Text, Edited: e.Edited != nil}, true
+	case *slackevents.MessageEvent: // DM の編集は user が空の message_changed で届き、bot が捨てる
+		return bot.Message{Channel: e.Channel, TS: e.TimeStamp, ThreadTS: e.ThreadTimeStamp,
+			User: e.User, Text: e.Text}, true
+	}
+	return bot.Message{}, false
+}
+
+// React は、channel の ts の投稿にリアクション name を付ける。
+func (c *Conn) React(ctx context.Context, channel, ts, name string) error {
+	return c.api.AddReactionContext(ctx, name, slack.NewRefToMessage(channel, ts))
+}
+
+// Post は、text を markdown_text で channel の threadTS のスレッドに投稿する。
+// 上限を超える text は切り、切ったことを末尾に書く。
+func (c *Conn) Post(ctx context.Context, channel, threadTS, text string) error {
+	_, _, err := c.api.PostMessageContext(ctx, channel,
+		slack.MsgOptionTS(threadTS), slack.MsgOptionMarkdownText(truncate(text, maxTextRunes)))
+	return err
+}
+
+func truncate(s string, n int) string {
+	if r := []rune(s); len(r) > n {
+		return string(r[:n]) + cutNote
+	}
+	return s
+}
