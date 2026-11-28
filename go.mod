@@ -1,6 +1,6 @@
 module github.com/NishimuraTakuya-nt/slac
 
-go 1.27.1
+go 1.27.4
 
 require (
 	github.com/sethvargo/go-envconfig/v2 v2.0.0
