@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- slac を launchd で常駐させる LaunchAgent。make launchd-install が、名前とパスを埋めて ~/Library/LaunchAgents に置く。 -->
+<!-- KeepAlive は、終了コードが0以外のとき（ネットワークの失敗など）だけ起動し直す。設定の誤りでは slac が0で終わる。 -->
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key><string>__LABEL__</string>
+  <key>ProgramArguments</key><array><string>__BIN__/slac-launchd</string></array>
+  <key>WorkingDirectory</key><string>__WORKDIR__</string>
+  <key>RunAtLoad</key><true/>
+  <key>KeepAlive</key><dict><key>SuccessfulExit</key><false/></dict>
+  <key>ThrottleInterval</key><integer>60</integer>
+  <key>StandardOutPath</key><string>__LOG__</string>
+  <key>StandardErrorPath</key><string>__LOG__</string>
+</dict>
+</plist>

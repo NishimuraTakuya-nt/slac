@@ -4,6 +4,7 @@ package slackio
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 	"net/http"
 	"time"
@@ -43,6 +44,13 @@ func (c *Conn) BotUserID(ctx context.Context) (string, error) {
 		return "", err
 	}
 	return auth.UserID, nil
+}
+
+// Rejected は、err が Slack に断られた失敗（トークンの誤りなど）かを返す。ネットワークの失敗なら false。
+// やり直しても直らない失敗と、時間をおけば直りうる失敗を分けるのに使う。
+func Rejected(err error) bool {
+	_, ok := errors.AsType[slack.SlackErrorResponse](err)
+	return ok
 }
 
 // Run は、Socket Mode でつなぎ、届いた DM とメンションを1件ずつ goroutine で handle に渡す。

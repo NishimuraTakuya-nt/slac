@@ -23,7 +23,7 @@ Slack の DM かメンションで質問すると、手元の claude -p（Claude
    ```
 
 2. claude.ai の Settings の Usage で、usage credits（追加課金）をオフにしておきます。
-3. api.slack.com/apps で Create New App → From a manifest を選び、JSON のタブに docs/slack-manifest.json5 を貼って作ります（先頭の // の行は除きます）。
+3. api.slack.com/apps で Create New App → From a manifest を選び、JSON のタブに docs/slackapp/slack-manifest.json5 を貼って作ります（先頭の // の行は除きます）。
 4. Basic Information の App-Level Tokens で、connections:write を付けたトークン（xapp-）を作ります。
 5. Install App でワークスペースに入れ、Bot User OAuth Token（xoxb-）を控えます。
 6. Slack で自分のプロフィールを開き、メニューの「メンバー ID をコピー」で自分の ID（U…）を控えます。
@@ -88,7 +88,7 @@ Slack コネクタの送るツールを使わせないのは、ループを防�
 | Bot 専用の claude の設定 | ~/.claude と、起動したディレクトリの CLAUDE.md、.claude/settings.json、.mcp.json がそのまま効く。フックのコマンドは信頼の確認なしに走り、.mcp.json の MCP サーバーも確認なしにつながる。 |
 | ログインや版の事前の確認 | ログイン切れは、質問して初めて「エラー：」で分かる。claude の版が変わってフラグが効かなくなっても、気づかない |
 | 追加課金の停止 | usage credits がオンだと、上限の後は追加課金になりうる |
-| 会話の保存と常駐 | スレッドと会話の対応表は slac のプロセスの中にだけ持つので、起動し直すと会話の続きが切れる。ターミナルを閉じると止まり、PC がスリープしている間は答えない |
+| 会話の保存と常駐 | スレッドと会話の対応表は slac のプロセスの中にだけ持つので、起動し直すと会話の続きが切れる。ターミナルで動かすと、ターミナルを閉じたときに止まる（常駐は launchd で）。PC がスリープしている間は答えない |
 
 ## How it works
 
@@ -128,6 +128,39 @@ Slack ──(WebSocket)────▶ slackio の receive
 ## Development
 
 開発のコマンド（make check、make lint-fix など）は、make help で見られます。
+
+## Run in the background (launchd)
+
+macOS では、launchd の LaunchAgent として常駐させられます。Mac にログインしている間は動き続け、ログインすると自動で起動します。
+
+1. 自分の値を local.mk に書きます（.gitignore 済み）。WORKDIR は質問したいディレクトリ、ENV_FILE は3つの環境変数を書いたファイルです。
+
+   ```make
+   WORKDIR = $(HOME)/src
+   ENV_FILE = $(HOME)/.config/slac.env
+   ```
+
+2. 起動用のスクリプト（~/bin/slac-launchd）と plist（~/Library/LaunchAgents/local.slac.plist）を置き、登録します。
+
+   ```sh
+   make launchd-install   # slac をビルドし、docs/launchd の雛形からスクリプトと plist を作って置く
+   make start             # launchd に登録して起動する
+   make status            # state = running なら動いている
+   ```
+
+| したいこと | コマンド |
+|---|---|
+| slac を直した後に入れ直す | make restart（ビルドして起動し直す） |
+| ログを見る / 空にする | make logs / make clear-logs（ログは ~/Library/Logs/slac.log） |
+| 常駐をやめる | make stop（plist は残る。また始めるなら make start） |
+| 全部消す | make launchd-uninstall（launchd から外し、plist、起動用のスクリプト、slac、ログを消す。local.mk と ENV_FILE は残る） |
+
+- 起動用のスクリプトは zsh -l で動くので、~/.zprofile の PATH が使えます（launchd は、シェルの設定を読まずに起動するため）。ENV_FILE は、このスクリプトの中でだけ読み、ほかのシェルには入れません。
+- 設定の誤り（環境変数が空、トークンが無効など）では、slac は終了コード0で終わり、launchd は起動し直しません。直したら make restart します。ネットワークの失敗では1で終わり、60秒後に起動し直します。
+- 常駐している間は、ターミナルで slac を起動しないでください（2つ動くと、会話の続きが切れます）。
+- WORKDIR が ~/Documents の下だと、macOS のプライバシーの設定で読めないことがあります。回答に Operation not permitted が出たら、システム設定の「プライバシーとセキュリティ」で許可します。
+- PC がスリープしている間は答えません。電源につないでいる間はスリープしない設定にしておくと、離れていても答えられます。
+
 
 ## License
 

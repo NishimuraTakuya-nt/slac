@@ -21,8 +21,7 @@ func main() {
 
 	cfg, err := config.Load(ctx)
 	if err != nil {
-		slog.Error("設定を読めませんでした。.env を確かめてください", "err", err)
-		os.Exit(1)
+		fail(false, "設定を読めませんでした。.env を確かめてください", "err", err)
 	}
 
 	// claude に引き継ぐ前に消す。
@@ -35,12 +34,11 @@ func main() {
 	conn := slackio.New(cfg.SlackAppToken, cfg.SlackBotToken)
 	botID, err := conn.BotUserID(ctx)
 	if err != nil {
-		slog.Error("auth.test に失敗しました。SLACK_BOT_TOKEN を確かめてください", "err", err)
-		os.Exit(1)
+		// トークンの誤りは直すまで同じなので起動し直さない。ネットワークの失敗（起動直後でまだつながっていないなど）は起動し直す。
+		fail(!slackio.Rejected(err), "auth.test に失敗しました。SLACK_BOT_TOKEN とネットワークを確かめてください", "err", err)
 	}
 	if botID == cfg.OwnerID {
-		slog.Error("SLACK_OWNER_ID が Bot 自身の ID です。自分のメンバー ID を設定してください", "owner_id", cfg.OwnerID)
-		os.Exit(1)
+		fail(false, "SLACK_OWNER_ID が Bot 自身の ID です。自分のメンバー ID を設定してください", "owner_id", cfg.OwnerID)
 	}
 
 	asker, err := claude.New(claude.Options{
@@ -49,8 +47,7 @@ func main() {
 		DisallowedTools: cfg.Claude.DisallowedTools,
 	})
 	if err != nil {
-		slog.Error("SLAC_CLAUDE_ARGS を確かめてください", "err", err)
-		os.Exit(1)
+		fail(false, "SLAC_CLAUDE_ARGS を確かめてください", "err", err)
 	}
 	b := bot.New(bot.Config{Owner: cfg.OwnerID, BotID: botID, Timeout: cfg.Claude.Timeout}, conn, asker)
 
@@ -58,8 +55,18 @@ func main() {
 		"claude_timeout", cfg.Claude.Timeout, "claude_args", cfg.Claude.Args, "disallowed_tools", cfg.Claude.DisallowedTools)
 	err = conn.Run(ctx, b.Handle)
 	if ctx.Err() == nil {
-		slog.Error("Slack に接続できませんでした。SLACK_APP_TOKEN を確かめてください", "err", err)
-		os.Exit(1)
+		// Run が自分から戻るのは、トークンが無効など、張り直しても無駄なときだけ。
+		fail(false, "Slack に接続できませんでした。SLACK_APP_TOKEN を確かめてください", "err", err)
 	}
 	slog.Info("止めました")
+}
+
+// fail は、msg をログに出して終わる。
+// retry なら終了コード1で終わり、起動し直させる（ネットワークの失敗など、時間をおけば直りうるとき）。
+func fail(retry bool, msg string, args ...any) {
+	slog.Error(msg, args...)
+	if retry {
+		os.Exit(1)
+	}
+	os.Exit(0)
 }
