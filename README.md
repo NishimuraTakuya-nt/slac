@@ -1,5 +1,7 @@
 # slac
 
+[![CI](https://github.com/NishimuraTakuya-nt/slac/actions/workflows/ci.yml/badge.svg)](https://github.com/NishimuraTakuya-nt/slac/actions/workflows/ci.yml)
+
 Slack の DM かメンションで質問すると、手元の claude -p（Claude Code を対話なしで1回動かすモード）が答え、回答をスレッドに返す1人用の Bot です。PC から Slack へつなぐので、公開の URL は要りません。
 
 - 答えるのは、SLACK_OWNER_ID に書いた1人（オーナー）の質問だけです。自分のサブスクで、他人の質問に答えさせないでください。
