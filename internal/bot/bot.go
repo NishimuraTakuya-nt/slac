@@ -4,6 +4,7 @@ package bot
 
 import (
 	"context"
+	_ "embed"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -31,9 +32,15 @@ type Poster interface {
 }
 
 // Asker は、claude に聞く。sessionID があれば、その会話の続きとして聞く。時間切れなら context.DeadlineExceeded を返す。
+// systemPrompt は、claude の既定のシステムプロンプトの後ろに足す文。
 type Asker interface {
-	Ask(ctx context.Context, question, sessionID string) (reply, newSessionID string, err error)
+	Ask(ctx context.Context, question, sessionID, systemPrompt string) (reply, newSessionID string, err error)
 }
+
+// systemPrompt は、Slack から答えていることを claude に伝える決まった文。
+//
+//go:embed system-prompt.md
+var systemPrompt string
 
 // Config は、Bot の設定。
 type Config struct {
@@ -84,7 +91,7 @@ func (b *Bot) Handle(ctx context.Context, m Message) {
 	key := m.Channel + "/" + thread
 	prev := b.sessions[key]
 	slog.Info("claude に聞きます", "channel", m.Channel, "thread_ts", thread, "resume", prev != "")
-	reply, sessionID, err := b.asker.Ask(ctx, question, prev)
+	reply, sessionID, err := b.asker.Ask(ctx, question, prev, promptFor(m.Channel, thread))
 	if sessionID != "" {
 		b.sessions[key] = sessionID
 	}
@@ -113,6 +120,13 @@ func (b *Bot) post(ctx context.Context, channel, thread, text string) {
 			slog.Error("エラーの文も投稿できませんでした", "channel", channel, "thread_ts", thread, "err", err)
 		}
 	}
+}
+
+// promptFor は、Asker に渡すシステムプロンプトを返す。決まった文に、今のスレッドの場所を足す。
+// 場所が分かれば、claude は Slack の読み取りのツールで、スレッドの前の流れやほかの人の発言を読める。
+func promptFor(channel, thread string) string {
+	return systemPrompt + "- 今のスレッド：channel " + channel + "、thread_ts " + thread +
+		"。前の流れやほかの人の発言が要るときは、Slack の読み取りのツールでこのスレッドを読む。\n"
 }
 
 // stripMention は、本文から Bot へのメンション（<@Bot の ID>）だけを消し、前後の空白を取る。

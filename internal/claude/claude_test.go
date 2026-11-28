@@ -78,7 +78,7 @@ func TestAsk(t *testing.T) {
 			t.Setenv("FAKE_STDERR", tt.stderr)
 			t.Setenv("FAKE_EXIT", tt.exit)
 
-			reply, session, err := mustNew(t, cc).Ask(t.Context(), "-質問です", tt.sessionID)
+			reply, session, err := mustNew(t, cc).Ask(t.Context(), "-質問です", tt.sessionID, "")
 			if reply != tt.wantReply || session != tt.wantSession {
 				t.Errorf("got (%q, %q), want (%q, %q)", reply, session, tt.wantReply, tt.wantSession)
 			}
@@ -103,7 +103,8 @@ func TestAsk(t *testing.T) {
 	}
 }
 
-// TestAskOptions は、設定で足したツールと引数が、Slack の送るツールの拒否を消さずに付くことを確かめる。
+// TestAskOptions は、設定で足したツールと引数が、Slack の送るツールの拒否を消さずに付き、
+// システムプロンプトが --append-system-prompt で渡ることを確かめる。
 func TestAskOptions(t *testing.T) {
 	dir := installFakeClaude(t)
 	t.Setenv("FAKE_STDOUT", okJSON)
@@ -111,12 +112,12 @@ func TestAskOptions(t *testing.T) {
 	t.Setenv("FAKE_EXIT", "0")
 	cc := Options{Timeout: time.Minute, Args: []string{"--model", "opus"}, DisallowedTools: []string{"Bash"}}
 
-	if _, _, err := mustNew(t, cc).Ask(t.Context(), "質問です", "s-1"); err != nil {
+	if _, _, err := mustNew(t, cc).Ask(t.Context(), "質問です", "s-1", "Slack で答える"); err != nil {
 		t.Fatal(err)
 	}
 	want := "-p\n--output-format\njson\n" +
 		"--disallowedTools\nmcp__claude_ai_Slack__slack_send_message,mcp__claude_ai_Slack__slack_schedule_message,Bash\n" +
-		"--permission-prompts\nnone\n--model\nopus\n--resume\ns-1\n"
+		"--permission-prompts\nnone\n--append-system-prompt\nSlack で答える\n--model\nopus\n--resume\ns-1\n"
 	if args, _ := os.ReadFile(filepath.Join(dir, "args")); string(args) != want {
 		t.Errorf("args = %q, want %q", args, want)
 	}
@@ -132,7 +133,7 @@ func TestAskTimeout(t *testing.T) {
 	t.Setenv("FAKE_EXIT", "0")
 
 	// 上限は、偽の claude が trap を張り終える時間より十分長く（テストを並べて負荷が高いと、sh の起動が遅れる）。
-	_, _, err := mustNew(t, Options{Timeout: 2 * time.Second}).Ask(t.Context(), "質問です", "")
+	_, _, err := mustNew(t, Options{Timeout: 2 * time.Second}).Ask(t.Context(), "質問です", "", "")
 	if !errors.Is(err, context.DeadlineExceeded) {
 		t.Errorf("err = %v, want context.DeadlineExceeded", err)
 	}
@@ -143,7 +144,9 @@ func TestAskTimeout(t *testing.T) {
 
 // TestNewReservedArgs は、slac が付ける引数を Options.Args で上書きできないことを確かめる。
 func TestNewReservedArgs(t *testing.T) {
-	for _, args := range [][]string{{"--output-format", "text"}, {"--resume=s-1"}, {"-p"}, {"--disallowed-tools", "Read"}} {
+	for _, args := range [][]string{
+		{"--output-format", "text"}, {"--resume=s-1"}, {"-p"}, {"--disallowed-tools", "Read"}, {"--append-system-prompt", "x"},
+	} {
 		if _, err := New(Options{Timeout: time.Minute, Args: args}); err == nil {
 			t.Errorf("New(%q) = nil error, want an error", args)
 		}

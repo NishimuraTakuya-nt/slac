@@ -38,7 +38,7 @@ type Client struct {
 // opts.Args で上書きすると、出力の JSON が読めなくなったり、Slack の送るツールの拒否が外れたり、会話の続きが崩れたりするので、書けないようにする。
 var reservedArgs = []string{
 	"-p", "--print", "--output-format", "--disallowedTools", "--disallowed-tools", "--permission-prompts",
-	"-r", "--resume", "-c", "--continue", "--session-id",
+	"-r", "--resume", "-c", "--continue", "--session-id", "--append-system-prompt", "--append-system-prompt-file",
 }
 
 // New は、opts で claude -p を動かす Client を返す。opts.Args に reservedArgs があればエラーを返す。
@@ -52,8 +52,9 @@ func New(opts Options) (*Client, error) {
 }
 
 // Ask は、起動したディレクトリで claude -p を1回動かし、回答と、この会話の session_id を返す。
-// sessionID があれば続き。エラーは、claude の失敗なら result か stderr の文、時間切れなら context.DeadlineExceeded。
-func (c *Client) Ask(ctx context.Context, question, sessionID string) (reply, newSessionID string, err error) {
+// sessionID があれば続き。systemPrompt があれば、claude の既定のシステムプロンプトの後ろに足す。
+// エラーは、claude の失敗なら result か stderr の文、時間切れなら context.DeadlineExceeded。
+func (c *Client) Ask(ctx context.Context, question, sessionID, systemPrompt string) (reply, newSessionID string, err error) {
 	ctx, cancel := context.WithTimeout(ctx, c.opts.Timeout)
 	defer cancel()
 
@@ -63,6 +64,9 @@ func (c *Client) Ask(ctx context.Context, question, sessionID string) (reply, ne
 		"--output-format", "json",
 		"--disallowedTools", strings.Join(slices.Concat(slackSendTools, c.opts.DisallowedTools), ","),
 		"--permission-prompts", "none",
+	}
+	if systemPrompt != "" {
+		args = append(args, "--append-system-prompt", systemPrompt)
 	}
 	args = append(args, c.opts.Args...)
 	if sessionID != "" {

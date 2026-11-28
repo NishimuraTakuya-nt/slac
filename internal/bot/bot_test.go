@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -35,16 +36,18 @@ func (p *fakePoster) Post(_ context.Context, channel, threadTS, text string) err
 	return nil
 }
 
-// fakeAsker は、Asker の偽物。聞かれた質問と session_id を記録し、決めた答えを返す。
+// fakeAsker は、Asker の偽物。聞かれた質問と session_id、システムプロンプトを記録し、決めた答えを返す。
 type fakeAsker struct {
 	asked     []string // 「session_id:質問」
+	prompts   []string
 	reply     string
 	sessionID string
 	err       error
 }
 
-func (a *fakeAsker) Ask(_ context.Context, question, sessionID string) (string, string, error) {
+func (a *fakeAsker) Ask(_ context.Context, question, sessionID, systemPrompt string) (string, string, error) {
 	a.asked = append(a.asked, sessionID+":"+question)
+	a.prompts = append(a.prompts, systemPrompt)
 	return a.reply, a.sessionID, a.err
 }
 
@@ -94,6 +97,16 @@ func TestHandle(t *testing.T) {
 					p.reacts, a.asked, p.posts, tt.wantReacts, tt.wantAsked, tt.wantPosts)
 			}
 		})
+	}
+}
+
+// TestHandlePrompt は、決まった文に、返信するスレッド（スレッドの中の投稿なら最初の投稿）の場所を足して渡すことを確かめる。
+func TestHandlePrompt(t *testing.T) {
+	a := &fakeAsker{reply: "答えです"}
+	New(testConfig, &fakePoster{}, a).Handle(t.Context(), Message{Channel: "C1", TS: "2.0", ThreadTS: "1.0", User: "UOWNER", Text: "続き"})
+	if len(a.prompts) != 1 || !strings.HasPrefix(a.prompts[0], systemPrompt) ||
+		!strings.Contains(a.prompts[0], "channel C1、thread_ts 1.0") {
+		t.Errorf("prompts = %q, want the fixed prompt and the thread C1/1.0", a.prompts)
 	}
 }
 

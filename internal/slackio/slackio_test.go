@@ -23,7 +23,7 @@ func (r *recorder) Post(_ context.Context, _, threadTS, _ string) error {
 	return nil
 }
 
-func (r *recorder) Ask(context.Context, string, string) (string, string, error) {
+func (r *recorder) Ask(context.Context, string, string, string) (string, string, error) {
 	return "答え", "s-1", nil
 }
 

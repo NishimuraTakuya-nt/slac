@@ -63,7 +63,7 @@ slac 自身で試すなら、slac のディレクトリで (source .env && go ru
 | SLACK_BOT_TOKEN | ○ | | Bot User OAuth Token（xoxb-） |
 | SLACK_OWNER_ID | ○ | | 答える相手のメンバー ID（U…） |
 | SLAC_CLAUDE_TIMEOUT | | 10m | claude 1回の上限。15m、90s のように書く |
-| SLAC_CLAUDE_ARGS | | なし | claude に足す引数をカンマ区切りで（例：--model,opus）。slac が付ける -p、--output-format、--disallowedTools、--permission-prompts、--resume など、会話の扱いを変える --continue、--session-id を書くと起動しない |
+| SLAC_CLAUDE_ARGS | | なし | claude に足す引数をカンマ区切りで（例：--model,opus）。slac が付ける -p、--output-format、--disallowedTools、--permission-prompts、--append-system-prompt、--resume など、会話の扱いを変える --continue、--session-id を書くと起動しない |
 | SLAC_DISALLOWED_TOOLS | | なし | 拒否するツールをカンマ区切りで。Slack コネクタの送るツールは、書かなくても常に拒否する |
 
 一覧はカンマで区切るので、カンマを含む値（長い文など）は SLAC_CLAUDE_ARGS では渡せません。
@@ -102,9 +102,10 @@ Slack ──(WebSocket)────▶ slackio の receive
                            → 一度受けた投稿（channel と ts が同じ）がまた届いたら捨てる → go bot.Handle
                          bot の Handle
                            捨てる判定（オーナー以外、編集したメンション、空の質問）
-                           → :eyes:（Poster.React）→ 全体のロック
+                           → :eyes:（Poster.React）→ 全体のロック → システムプロンプトを組み立てる
                          claude の Ask（bot から見ると Asker）
                            claude -p --output-format json（続きなら --resume）、質問は stdin、上限で止める
+                           システムプロンプトは --append-system-prompt で渡す
                          bot の Handle
                            session_id をスレッドの対応表に入れる → Poster.Post（slackio が markdown_text で投稿、Web API）
 ```
@@ -115,7 +116,9 @@ Slack ──(WebSocket)────▶ slackio の receive
 | internal/config | 設定（環境変数の名前を知っているのはここだけ） |
 | internal/slackio | slack-go を使う唯一の場所（接続、受信と変換、投稿、リアクション） |
 | internal/claude | claude -p を起動する唯一の場所（引数、実行、出力の読み取り） |
-| internal/bot | 中核（捨てる判定、スレッドと会話の対応、ロック）。Slack も claude も知らず、Poster と Asker だけを見る |
+| internal/bot | 中核（捨てる判定、スレッドと会話の対応、ロック、システムプロンプト）。Slack も claude も知らず、Poster と Asker だけを見る |
+
+システムプロンプト（internal/bot/system-prompt.md）で、Slack のスレッドで答えていること、回答の形（結論を1行目に、長さの目安など）、Slack に送るツールは使えないことを claude に伝えます。あわせて、今のスレッドの channel と thread_ts を伝えるので、claude は Slack の読み取りのツールで、スレッドの前の流れやほかの人の発言を読めます。
 
 - Socket Mode：Bot の側から Slack へ WebSocket をつなぎ、イベントを受け取るしくみ。受け取りと ack はこの接続、:eyes: と投稿は Web API で行う
 - ack：受け取ったことをすぐ知らせる応答（遅れると Slack が同じイベントを再送する）
