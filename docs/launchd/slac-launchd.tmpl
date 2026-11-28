@@ -2,5 +2,8 @@
 # launchd から slac を起動するスクリプト。make launchd-install が、パスを埋めて ~/bin などに置く。
 # -l で ~/.zprofile（PATH など）を読み、Slack のトークンを読んでから slac を起動する。
 # トークンは ~/.zprofile では読まず、ここでだけ読む（ほかのシェルやプログラムに渡さないため）。
+# 作業ディレクトリには、~/.zprofile を読んだ後にここで移る。
+# plist で ~/Documents の下から始めると、~/.zprofile から動く bash が「shell-init: error retrieving current directory」と警告するため。
 source __ENV_FILE__
+cd __WORKDIR__ || exit 0 # 設定の誤りなので、launchd に起動し直させない
 exec __BIN__/slac

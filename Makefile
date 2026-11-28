@@ -43,15 +43,16 @@ lint-fix: ## Lint with golangci-lint and fix
 launchd-install: build ## Put the launchd script and plist in place (needs WORKDIR; see local.mk)
 	@test -n "$(WORKDIR)" || { echo "WORKDIR is empty. Set it in local.mk or run: make launchd-install WORKDIR=/path/to/repos"; exit 1; }
 	@test -f "$(ENV_FILE)" || { echo "ENV_FILE not found: $(ENV_FILE)"; exit 1; }
-	sed -e 's|__ENV_FILE__|$(ENV_FILE)|g' -e 's|__BIN__|$(BIN)|g' docs/launchd/slac-launchd.tmpl > $(BIN)/slac-launchd
+	sed -e 's|__ENV_FILE__|$(ENV_FILE)|g' -e 's|__BIN__|$(BIN)|g' -e 's|__WORKDIR__|$(WORKDIR)|g' \
+		docs/launchd/slac-launchd.tmpl > $(BIN)/slac-launchd
 	chmod +x $(BIN)/slac-launchd
 	mkdir -p $(dir $(PLIST)) $(dir $(LOG))
-	sed -e 's|__LABEL__|$(LABEL)|g' -e 's|__BIN__|$(BIN)|g' -e 's|__WORKDIR__|$(WORKDIR)|g' -e 's|__LOG__|$(LOG)|g' \
+	sed -e 's|__LABEL__|$(LABEL)|g' -e 's|__BIN__|$(BIN)|g' -e 's|__LOG__|$(LOG)|g' \
 		docs/launchd/slac.plist.tmpl > $(PLIST)
 	plutil -lint $(PLIST)
 
 launchd-uninstall: ## Stop slac and remove what launchd-install put in place (local.mk and ENV_FILE stay)
-	-launchctl bootout $(DOMAIN)/$(LABEL) 2>/dev/null
+	if launchctl print $(DOMAIN)/$(LABEL) >/dev/null 2>&1; then launchctl bootout $(DOMAIN)/$(LABEL); fi
 	rm -f $(PLIST) $(BIN)/slac-launchd $(BIN)/slac $(LOG)
 
 start: ## Register slac with launchd and start it
