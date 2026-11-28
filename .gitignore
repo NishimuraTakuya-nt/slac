@@ -6,3 +6,6 @@
 
 # documentation
 /docs/discussion/
+
+# local settings for make (WORKDIR, ENV_FILE, ...)
+/local.mk

@@ -1,9 +1,28 @@
-.PHONY: install check fmt test lint lint-fix help
+.PHONY: install build check fmt test lint lint-fix launchd-install launchd-uninstall start stop restart status logs clear-logs help
+.DEFAULT_GOAL := help
+
+# 自分の環境の値（WORKDIR、ENV_FILE など）は local.mk に書く
+-include local.mk
 
 GOLANGCI_LINT := go tool -modfile=go.tool.mod golangci-lint
+BIN ?= $(HOME)/bin
+LABEL ?= local.slac
+WORKDIR ?=
+ENV_FILE ?= $(CURDIR)/.env
+LOG ?= $(HOME)/Library/Logs/slac.log
+PLIST ?= $(HOME)/Library/LaunchAgents/$(LABEL).plist
+DOMAIN := gui/$(shell id -u)
+
+##@ Build
 
 install: ## Install slac to GOBIN
 	go install .
+
+build: ## Build slac to $(BIN)/slac (default ~/bin; launchd runs this one)
+	mkdir -p $(BIN)
+	go build -o $(BIN)/slac .
+
+##@ Development
 
 check: fmt test lint ## Check code formatting, run tests, and lint
 
@@ -19,5 +38,43 @@ lint: ## Lint with golangci-lint
 lint-fix: ## Lint with golangci-lint and fix
 	$(GOLANGCI_LINT) run -v --fix
 
-help: ## display this help.
-	@awk 'BEGIN {FS = ":.*?## "} /^[a-zA-Z_-]+:.*?## / {printf "\033[36m%-30s\033[0m %s\n", $$1, $$2}' $(MAKEFILE_LIST)
+##@ Run in the background (launchd)
+
+launchd-install: build ## Put the launchd script and plist in place (needs WORKDIR; see local.mk)
+	@test -n "$(WORKDIR)" || { echo "WORKDIR is empty. Set it in local.mk or run: make launchd-install WORKDIR=/path/to/repos"; exit 1; }
+	@test -f "$(ENV_FILE)" || { echo "ENV_FILE not found: $(ENV_FILE)"; exit 1; }
+	sed -e 's|__ENV_FILE__|$(ENV_FILE)|g' -e 's|__BIN__|$(BIN)|g' docs/launchd/slac-launchd.tmpl > $(BIN)/slac-launchd
+	chmod +x $(BIN)/slac-launchd
+	mkdir -p $(dir $(PLIST)) $(dir $(LOG))
+	sed -e 's|__LABEL__|$(LABEL)|g' -e 's|__BIN__|$(BIN)|g' -e 's|__WORKDIR__|$(WORKDIR)|g' -e 's|__LOG__|$(LOG)|g' \
+		docs/launchd/slac.plist.tmpl > $(PLIST)
+	plutil -lint $(PLIST)
+
+launchd-uninstall: ## Stop slac and remove what launchd-install put in place (local.mk and ENV_FILE stay)
+	-launchctl bootout $(DOMAIN)/$(LABEL) 2>/dev/null
+	rm -f $(PLIST) $(BIN)/slac-launchd $(BIN)/slac $(LOG)
+
+start: ## Register slac with launchd and start it
+	launchctl bootstrap $(DOMAIN) $(PLIST)
+
+stop: ## Stop slac and unregister it from launchd (the plist stays)
+	launchctl bootout $(DOMAIN)/$(LABEL)
+
+restart: build ## Rebuild slac and restart it under launchd
+	launchctl kickstart -k $(DOMAIN)/$(LABEL)
+
+status: ## Show whether slac is running under launchd
+	@launchctl print $(DOMAIN)/$(LABEL) | grep -E 'state|pid|last exit'
+
+logs: ## Follow the slac log (Ctrl+C to quit)
+	tail -f $(LOG)
+
+clear-logs: ## Empty the slac log
+	: > $(LOG)
+
+##@ Help
+
+help: ## Display this help
+	@awk 'BEGIN {FS = ":.*## "; printf "Usage:\n  make \033[36m<target>\033[0m\n"} \
+		/^[a-zA-Z0-9_-]+:.*## / {printf "  \033[36m%-18s\033[0m %s\n", $$1, $$2} \
+		/^##@/ {printf "\n\033[1m%s\033[0m\n", substr($$0, 5)}' $(MAKEFILE_LIST)

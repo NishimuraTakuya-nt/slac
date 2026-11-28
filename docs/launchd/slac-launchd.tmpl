@@ -1,0 +1,6 @@
+#!/bin/zsh -l
+# launchd から slac を起動するスクリプト。make launchd-install が、パスを埋めて ~/bin などに置く。
+# -l で ~/.zprofile（PATH など）を読み、Slack のトークンを読んでから slac を起動する。
+# トークンは ~/.zprofile では読まず、ここでだけ読む（ほかのシェルやプログラムに渡さないため）。
+source __ENV_FILE__
+exec __BIN__/slac
