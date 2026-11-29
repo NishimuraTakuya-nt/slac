@@ -1,4 +1,4 @@
-module github.com/NishimuraTakuya-nt/slac/tools
+module github.com/turquoise-mtis/slac/tools
 
 go 1.27.1
 

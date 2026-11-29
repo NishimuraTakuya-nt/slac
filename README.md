@@ -1,8 +1,8 @@
 # slac
 
-[![CI](https://github.com/NishimuraTakuya-nt/slac/actions/workflows/ci.yml/badge.svg)](https://github.com/NishimuraTakuya-nt/slac/actions/workflows/ci.yml)
-[![Go](https://img.shields.io/github/go-mod/go-version/NishimuraTakuya-nt/slac)](go.mod)
-[![License](https://img.shields.io/github/license/NishimuraTakuya-nt/slac)](LICENSE)
+[![CI](https://github.com/turquoise-mtis/slac/actions/workflows/ci.yml/badge.svg)](https://github.com/turquoise-mtis/slac/actions/workflows/ci.yml)
+[![Go](https://img.shields.io/github/go-mod/go-version/turquoise-mtis/slac)](go.mod)
+[![License](https://img.shields.io/github/license/turquoise-mtis/slac)](LICENSE)
 
 Slack の DM かメンションで質問すると、手元の claude -p（Claude Code を対話なしで1回動かすモード）が答え、回答をスレッドに返す1人用の Bot です。PC から Slack へつなぐので、公開の URL は要りません。
 
@@ -23,7 +23,7 @@ Slack の DM かメンションで質問すると、手元の claude -p（Claude
 1. リポジトリを clone します。
 
    ```sh
-   git clone https://github.com/NishimuraTakuya-nt/slac.git && cd slac
+   git clone https://github.com/turquoise-mtis/slac.git && cd slac
    ```
 
 2. claude.ai の Settings の Usage で、usage credits（追加課金）をオフにしておきます。

@@ -10,7 +10,7 @@ import (
 
 	"github.com/slack-go/slack/slackevents"
 
-	"github.com/NishimuraTakuya-nt/slac/internal/bot"
+	"github.com/turquoise-mtis/slac/internal/bot"
 )
 
 // recorder は、bot.Poster と bot.Asker の偽物。答えた先のスレッドだけを記録する。
