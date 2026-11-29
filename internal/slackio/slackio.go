@@ -13,7 +13,7 @@ import (
 	"github.com/slack-go/slack/slackevents"
 	"github.com/slack-go/slack/socketmode"
 
-	"github.com/NishimuraTakuya-nt/slac/internal/bot"
+	"github.com/turquoise-mtis/slac/internal/bot"
 )
 
 const (

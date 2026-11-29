@@ -8,10 +8,10 @@ import (
 	"os/signal"
 	"syscall"
 
-	"github.com/NishimuraTakuya-nt/slac/internal/bot"
-	"github.com/NishimuraTakuya-nt/slac/internal/claude"
-	"github.com/NishimuraTakuya-nt/slac/internal/config"
-	"github.com/NishimuraTakuya-nt/slac/internal/slackio"
+	"github.com/turquoise-mtis/slac/internal/bot"
+	"github.com/turquoise-mtis/slac/internal/claude"
+	"github.com/turquoise-mtis/slac/internal/config"
+	"github.com/turquoise-mtis/slac/internal/slackio"
 )
 
 func main() {
