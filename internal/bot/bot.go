@@ -11,6 +11,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/google/uuid"
 )
 
 // maxErrorRunes は、エラーの文としてスレッドに返す部分の上限。
@@ -31,10 +33,11 @@ type Poster interface {
 	Post(ctx context.Context, channel, threadTS, text string) error
 }
 
-// Asker は、claude に聞く。sessionID があれば、その会話の続きとして聞く。時間切れなら context.DeadlineExceeded を返す。
-// systemPrompt は、claude の既定のシステムプロンプトの後ろに足す文。
+// Asker は、claude に聞く。時間切れなら context.DeadlineExceeded を返す。
+// resume なら sessionID の会話の続きとして聞き、その会話が見つからなければ sessionID で新しく始める。
+// resume でなければ、sessionID で新しく始める。systemPrompt は、claude の既定のシステムプロンプトの後ろに足す文。
 type Asker interface {
-	Ask(ctx context.Context, question, sessionID, systemPrompt string) (reply, newSessionID string, err error)
+	Ask(ctx context.Context, question, sessionID string, resume bool, systemPrompt string) (reply string, err error)
 }
 
 // systemPrompt は、Slack から答えていることを claude に伝える決まった文。
@@ -55,21 +58,14 @@ type Bot struct {
 	poster Poster
 	asker  Asker
 
-	// mu は、claude を全体で1本ずつ動かす。同じ会話を同時に続けると記録が欠けるため。
+	// mu は、claude を全体で1本ずつ動かす。同じ会話を同時に続けると記録が混ざるため。
 	// スレッドごとにしないのは、1人用で同時に聞くことが少なく、ロック1つのほうが単純だから。
 	mu sync.Mutex
-	// sessions は、channel とスレッドの ts → claude の session_id。mu の中でだけ読み書きし、再起動で消える。
-	sessions map[string]string
 }
 
 // New は、cfg で動き、poster に書き、asker に聞く Bot を返す。
 func New(cfg Config, poster Poster, asker Asker) *Bot {
-	return &Bot{
-		cfg:      cfg,
-		poster:   poster,
-		asker:    asker,
-		sessions: map[string]string{},
-	}
+	return &Bot{cfg: cfg, poster: poster, asker: asker}
 }
 
 // Handle は、m を claude に聞き、回答をスレッドに投稿する。答えない投稿なら何もしない。
@@ -83,28 +79,22 @@ func (b *Bot) Handle(ctx context.Context, m Message) {
 		slog.Warn(":eyes: を付けられませんでした", "channel", m.Channel, "ts", m.TS, "err", err)
 	}
 
+	// 同じスレッドの2通目を1通目と同時に動かすと、2通目は1通目の会話を見つけられないか、同じ記録に混ざって書くので、ロックの中で聞く。
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	// 対応表はロックを取ってから読む。
-	// 先に読むと、新しいスレッドに続けて2通送ったとき、2通目も新しい会話として始まり、会話が2つに割れる。
 	thread := threadOf(m)
-	key := m.Channel + "/" + thread
-	prev := b.sessions[key]
-	slog.Info("claude に聞きます", "channel", m.Channel, "thread_ts", thread, "resume", prev != "")
-	reply, sessionID, err := b.asker.Ask(ctx, question, prev, promptFor(m.Channel, thread))
-	if sessionID != "" {
-		b.sessions[key] = sessionID
-	}
+	// スレッドの中の返信なら、スレッドの最初の投稿で始めた会話の続き。session ID はスレッドから決まるので、起動し直しても続けられる。
+	resume := m.ThreadTS != ""
+	sessionID := sessionIDOf(m.Channel, thread)
+	slog.Info("claude に聞きます", "channel", m.Channel, "thread_ts", thread, "session_id", sessionID, "resume", resume)
+	reply, err := b.asker.Ask(ctx, question, sessionID, resume, promptFor(m.Channel, thread))
 	if err != nil {
-		slog.Warn("claude が失敗しました", "channel", m.Channel, "thread_ts", thread, "err", err)
+		slog.Warn("claude が失敗しました", "channel", m.Channel, "thread_ts", thread, "session_id", sessionID, "err", err)
 	}
 	switch {
 	case errors.Is(err, context.DeadlineExceeded):
+		// 止めた会話も記録に残るので、同じスレッドに返信すれば続けられる。
 		reply = "エラー：" + durationText(b.cfg.Timeout) + "で終わらなかったので止めました"
-		if b.sessions[key] == "" {
-			// 止めた claude は session_id を返さないので、最初の質問で止まると続きを --resume できない。
-			reply += "（このスレッドの続きは、新しい session になります）"
-		}
 	case err != nil:
 		reply = "エラー：" + shorten(err.Error(), maxErrorRunes)
 	}
@@ -145,6 +135,16 @@ func threadOf(m Message) string {
 		return m.ThreadTS
 	}
 	return m.TS
+}
+
+// sessionNamespace は、session ID を作るときの名前空間（UUID v5 の namespace）。slac で決めた乱数。
+// 変えると、前からあるスレッドの続きが新しい会話になる。
+var sessionNamespace = uuid.MustParse("d50a8d92-7fda-483a-b017-d18d7ccb9b9f")
+
+// sessionIDOf は、channel の thread のスレッドで使う claude の session ID（UUID v5）を返す。
+// 同じスレッドなら、いつ呼んでも（起動し直した後でも）同じ ID になるので、スレッドと会話の対応を保存しなくてよい。
+func sessionIDOf(channel, thread string) string {
+	return uuid.NewSHA1(sessionNamespace, []byte(channel+"/"+thread)).String()
 }
 
 func shorten(s string, n int) string {

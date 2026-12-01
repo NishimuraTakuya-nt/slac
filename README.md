@@ -53,9 +53,9 @@ slac 自身で試すなら、slac のディレクトリで (source .env && go ru
 - DM なら slac の Messages タブから、チャンネルなら Bot を招待して @slac を付けて質問します。
 - 受け付けると :eyes: が付き、終わるとスレッドに回答が出ます。claude は1本ずつ動くので、前の質問の間は待ちます。
 - 続きは同じスレッドに送ります（チャンネルのスレッドでは毎回 @slac を付けます）。新しい話題はスレッドの外に送ります。
-- 上限（既定は10分）までに終わらない質問は止めて、エラーを返します。11,000字を超える回答は末尾を切り、「（長いので切りました）」と付けて投稿します。投稿に失敗したときは「エラー：回答を投稿できませんでした（理由）」が出ます。
+- 上限（既定は10分）までに終わらない質問は止めて、エラーを返します。同じスレッドに返信すれば、止めたところから続けられます。11,000字を超える回答は末尾を切り、「（長いので切りました）」と付けて投稿します。投稿に失敗したときは「エラー：回答を投稿できませんでした（理由）」が出ます。
 - DM しても :eyes: が付かないときは、起動時のログの owner_id が自分のメンバー ID かを確かめます。同じスレッドでエラーが続くなら、スレッドの外で聞き直します。
-- 止めるときは Ctrl+C を押します。答えている途中の質問と、順番を待っている質問には、回答が出ません（:eyes: だけ残ります）。起動し直すと、それまでのスレッドの続きは新しい session になります。
+- 止めるときは Ctrl+C を押します。答えている途中の質問と、順番を待っている質問には、回答が出ません（:eyes: だけ残ります）。起動し直しても、スレッドに返信すれば続きとして答えます。
 
 ## Configuration
 
@@ -67,7 +67,7 @@ slac 自身で試すなら、slac のディレクトリで (source .env && go ru
 | SLACK_BOT_TOKEN | ○ | | Bot User OAuth Token（xoxb-） |
 | SLACK_OWNER_ID | ○ | | 答える相手のメンバー ID（U…） |
 | SLAC_CLAUDE_TIMEOUT | | 10m | claude 1回の上限。15m、90s のように書く |
-| SLAC_CLAUDE_ARGS | | なし | claude に足す引数をカンマ区切りで（例：--model,opus）。slac が付ける -p、--output-format、--disallowedTools、--permission-prompts、--append-system-prompt、--resume など、会話の扱いを変える --continue、--session-id を書くと起動しない |
+| SLAC_CLAUDE_ARGS | | なし | claude に足す引数をカンマ区切りで（例：--model,opus）。slac が付ける -p、--output-format、--disallowedTools、--permission-prompts、--append-system-prompt、--resume、--session-id など、会話の扱いを変える --continue、--fork-session、--no-session-persistence を書くと起動しない |
 | SLAC_DISALLOWED_TOOLS | | なし | 拒否するツールをカンマ区切りで。Slack コネクタの送るツールは、書かなくても常に拒否する |
 
 一覧はカンマで区切るので、カンマを含む値（長い文など）は SLAC_CLAUDE_ARGS では渡せません。
@@ -92,7 +92,7 @@ Slack コネクタの送るツールを使わせないのは、ループを防�
 | Bot 専用の claude の設定 | ~/.claude と、起動したディレクトリの CLAUDE.md、.claude/settings.json、.mcp.json がそのまま効く。フックのコマンドは信頼の確認なしに走り、.mcp.json の MCP サーバーも確認なしにつながる。 |
 | ログインや版の事前の確認 | ログイン切れは、質問して初めて「エラー：」で分かる。claude の版が変わってフラグが効かなくなっても、気づかない |
 | 追加課金の停止 | usage credits がオンだと、上限の後は追加課金になりうる |
-| 会話の保存と常駐 | スレッドと会話の対応表は slac のプロセスの中にだけ持つので、起動し直すと会話の続きが切れる。ターミナルで動かすと、ターミナルを閉じたときに止まる（常駐は launchd で）。PC がスリープしている間は答えない |
+| 会話の保存と常駐 | スレッドの続きを答えられるのは、claude が会話の記録を残している間だけ（cleanupPeriodDays、既定は30日）。消えた後の返信は、新しい会話として答える。ターミナルで動かすと、ターミナルを閉じたときに止まる（常駐は launchd で）。PC がスリープしている間は答えない |
 
 ## How it works
 
@@ -106,12 +106,12 @@ Slack ──(WebSocket)────▶ slackio の receive
                            → 一度受けた投稿（channel と ts が同じ）がまた届いたら捨てる → go bot.Handle
                          bot の Handle
                            捨てる判定（オーナー以外、編集したメンション、空の質問）
-                           → :eyes:（Poster.React）→ 全体のロック → システムプロンプトを組み立てる
+                           → :eyes:（Poster.React）→ 全体のロック → スレッドから session ID を決める → システムプロンプトを組み立てる
                          claude の Ask（bot から見ると Asker）
-                           claude -p --output-format json（続きなら --resume）、質問は stdin、上限で止める
+                           claude -p --output-format json（新しいスレッドなら --session-id、続きなら --resume。続きの会話がなければ --session-id で始め直す）、質問は stdin、上限で止める
                            システムプロンプトは --append-system-prompt で渡す
                          bot の Handle
-                           session_id をスレッドの対応表に入れる → Poster.Post（slackio が markdown_text で投稿、Web API）
+                           Poster.Post（slackio が markdown_text で投稿、Web API）
 ```
 
 | パッケージ | 役目 |
