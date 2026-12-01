@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"os"
 	"os/exec"
 	"slices"
@@ -36,10 +37,15 @@ type Client struct {
 
 // reservedArgs は、slac が自分で付ける引数（と、会話の扱いを変える引数）。
 // opts.Args で上書きすると、出力の JSON が読めなくなったり、Slack の送るツールの拒否が外れたり、会話の続きが崩れたりするので、書けないようにする。
+// --fork-session は続けるたびに session ID を変え、--no-session-persistence は会話を記録しないので、どちらもスレッドの続きが切れる。
 var reservedArgs = []string{
 	"-p", "--print", "--output-format", "--disallowedTools", "--disallowed-tools", "--permission-prompts",
-	"-r", "--resume", "-c", "--continue", "--session-id", "--append-system-prompt", "--append-system-prompt-file",
+	"-r", "--resume", "-c", "--continue", "--session-id", "--fork-session", "--no-session-persistence",
+	"--append-system-prompt", "--append-system-prompt-file",
 }
+
+// noSession は、--resume に渡した ID の会話がないときに、claude が stderr に出す文。
+const noSession = "No conversation found with session ID"
 
 // New は、opts で claude -p を動かす Client を返す。opts.Args に reservedArgs があればエラーを返す。
 func New(opts Options) (*Client, error) {
@@ -51,13 +57,28 @@ func New(opts Options) (*Client, error) {
 	return &Client{opts: opts}, nil
 }
 
-// Ask は、起動したディレクトリで claude -p を1回動かし、回答と、この会話の session_id を返す。
-// sessionID があれば続き。systemPrompt があれば、claude の既定のシステムプロンプトの後ろに足す。
+// Ask は、起動したディレクトリで claude -p を動かし、回答を返す。
+// resume なら sessionID の会話の続きとして聞き、その会話がなければ（claude が古い記録を消した、slac が始めていないスレッドなど）sessionID で新しく始める。
+// resume でなければ、sessionID で新しく始める。systemPrompt があれば、claude の既定のシステムプロンプトの後ろに足す。
 // エラーは、claude の失敗なら result か stderr の文、時間切れなら context.DeadlineExceeded。
-func (c *Client) Ask(ctx context.Context, question, sessionID, systemPrompt string) (reply, newSessionID string, err error) {
+func (c *Client) Ask(ctx context.Context, question, sessionID string, resume bool, systemPrompt string) (string, error) {
 	ctx, cancel := context.WithTimeout(ctx, c.opts.Timeout)
 	defer cancel()
 
+	reply, err := c.run(ctx, question, sessionID, resume, systemPrompt)
+	if resume && err != nil && strings.Contains(err.Error(), noSession) {
+		slog.Info("前の会話が見つからないので、新しい session で始めます", "session_id", sessionID)
+		reply, err = c.run(ctx, question, sessionID, false, systemPrompt)
+	}
+	// 時間切れで止めると、claude は is_error の JSON を出すか、何も出さずに終わり、err になる。err が nil なら、期限を過ぎていても回答を使う。
+	if err != nil && errors.Is(ctx.Err(), context.DeadlineExceeded) {
+		return "", ctx.Err()
+	}
+	return reply, err
+}
+
+// run は、claude -p を1回動かし、回答を返す。resume なら --resume で sessionID の続きを、でなければ --session-id で sessionID を始める。
+func (c *Client) run(ctx context.Context, question, sessionID string, resume bool, systemPrompt string) (string, error) {
 	// 権限は、ふだんの Claude Code と同じ設定（モード、allow・deny、サンドボックス、MCP）に従う。足すのは slac ならではの2つだけ。
 	args := []string{
 		"-p",
@@ -69,23 +90,25 @@ func (c *Client) Ask(ctx context.Context, question, sessionID, systemPrompt stri
 		args = append(args, "--append-system-prompt", systemPrompt)
 	}
 	args = append(args, c.opts.Args...)
-	if sessionID != "" {
+	if resume {
 		args = append(args, "--resume", sessionID)
+	} else {
+		args = append(args, "--session-id", sessionID)
 	}
 	cmd := exec.CommandContext(ctx, "claude", args...)
 	// 止めるときは SIGKILL ではなく SIGINT を送る。SIGKILL だと claude だけが死に、claude が Bash で動かしていたコマンドが残る。
-	// SIGINT なら claude が子を片付けてから終わる（JSON は出さない）。止まらなければ WaitDelay の後に Go が SIGKILL を送る。
+	// SIGINT なら claude が子を片付けてから終わる（止めるまでの会話は記録に残る）。止まらなければ WaitDelay の後に Go が SIGKILL を送る。
 	cmd.Cancel = func() error { return cmd.Process.Signal(os.Interrupt) }
 	cmd.Stdin = strings.NewReader(question) // argv に入れると「-」で始まる質問がフラグに読まれる
 	// claude が起動したプロセスがパイプを握ったままだと、claude を止めても Wait が戻らず、ロックが外れない。
 	cmd.WaitDelay = 10 * time.Second
 
-	reply, newSessionID, err = readResult(cmd.Output())
-	// 時間切れで止めると JSON が出ず err になる。err が nil なら、期限を過ぎていても回答を使う。
-	if err != nil && errors.Is(ctx.Err(), context.DeadlineExceeded) {
-		return "", "", ctx.Err()
+	reply, got, err := readResult(cmd.Output())
+	if got != "" && got != sessionID {
+		// claude が続きを別の ID で記録すると（--fork-session のように）、次の返信は、この回の会話を知らない古い会話を続けてしまう。
+		slog.Warn("claude が、渡したのと別の session ID を返しました。このスレッドの続きは、この回の会話を引き継ぎません", "want", sessionID, "got", got)
 	}
-	return reply, newSessionID, err
+	return reply, err
 }
 
 // readResult は、claude -p の stdout を JSON として読み、回答と session_id を返す。

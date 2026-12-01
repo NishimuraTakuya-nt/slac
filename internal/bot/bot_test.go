@@ -36,19 +36,24 @@ func (p *fakePoster) Post(_ context.Context, channel, threadTS, text string) err
 	return nil
 }
 
-// fakeAsker は、Asker の偽物。聞かれた質問と session_id、システムプロンプトを記録し、決めた答えを返す。
+// fakeAsker は、Asker の偽物。聞かれた質問と、新しく始めたか続きか、session ID、システムプロンプトを記録し、決めた答えを返す。
 type fakeAsker struct {
-	asked     []string // 「session_id:質問」
-	prompts   []string
-	reply     string
-	sessionID string
-	err       error
+	asked    []string // 「new:質問」か「resume:質問」
+	sessions []string
+	prompts  []string
+	reply    string
+	err      error
 }
 
-func (a *fakeAsker) Ask(_ context.Context, question, sessionID, systemPrompt string) (string, string, error) {
-	a.asked = append(a.asked, sessionID+":"+question)
+func (a *fakeAsker) Ask(_ context.Context, question, sessionID string, resume bool, systemPrompt string) (string, error) {
+	mode := "new"
+	if resume {
+		mode = "resume"
+	}
+	a.asked = append(a.asked, mode+":"+question)
+	a.sessions = append(a.sessions, sessionID)
 	a.prompts = append(a.prompts, systemPrompt)
-	return a.reply, a.sessionID, a.err
+	return a.reply, a.err
 }
 
 var testConfig = Config{Owner: "UOWNER", BotID: "UBOT", Timeout: 10 * time.Minute}
@@ -66,24 +71,24 @@ func TestHandle(t *testing.T) {
 		wantReacts []string
 	}{
 		{
-			name: "答える", m: question, asker: fakeAsker{reply: "答えです", sessionID: "s-1"},
-			wantReacts: []string{"D1/2.0:eyes"}, wantAsked: []string{":質問"}, wantPosts: []string{"D1/2.0:答えです"},
+			name: "答える", m: question, asker: fakeAsker{reply: "答えです"},
+			wantReacts: []string{"D1/2.0:eyes"}, wantAsked: []string{"new:質問"}, wantPosts: []string{"D1/2.0:答えです"},
 		},
 		{
 			name: "オーナー以外は答えない", m: Message{Channel: "D1", TS: "2.0", User: "UOTHER", Text: "質問"},
 		},
 		{
-			name: "最初の質問で時間切れ", m: question, asker: fakeAsker{err: context.DeadlineExceeded},
-			wantReacts: []string{"D1/2.0:eyes"}, wantAsked: []string{":質問"},
-			wantPosts: []string{"D1/2.0:エラー：10分で終わらなかったので止めました（このスレッドの続きは、新しい session になります）"},
+			name: "時間切れ", m: question, asker: fakeAsker{err: context.DeadlineExceeded},
+			wantReacts: []string{"D1/2.0:eyes"}, wantAsked: []string{"new:質問"},
+			wantPosts: []string{"D1/2.0:エラー：10分で終わらなかったので止めました"},
 		},
 		{
 			name: "claude の失敗", m: question, asker: fakeAsker{err: errors.New("Not logged in")},
-			wantReacts: []string{"D1/2.0:eyes"}, wantAsked: []string{":質問"}, wantPosts: []string{"D1/2.0:エラー：Not logged in"},
+			wantReacts: []string{"D1/2.0:eyes"}, wantAsked: []string{"new:質問"}, wantPosts: []string{"D1/2.0:エラー：Not logged in"},
 		},
 		{
 			name: "投稿に失敗したらエラー文を1回だけ", m: question, asker: fakeAsker{reply: "答えです"}, failPosts: 2,
-			wantReacts: []string{"D1/2.0:eyes"}, wantAsked: []string{":質問"},
+			wantReacts: []string{"D1/2.0:eyes"}, wantAsked: []string{"new:質問"},
 			wantPosts: []string{"D1/2.0:答えです", "D1/2.0:エラー：回答を投稿できませんでした（msg_too_long）"},
 		},
 	}
@@ -110,25 +115,36 @@ func TestHandlePrompt(t *testing.T) {
 	}
 }
 
-// TestHandleResume は、同じスレッドの2通目が、1通目の session_id で続きとして聞かれることを確かめる。
-func TestHandleResume(t *testing.T) {
-	p, a := &fakePoster{}, &fakeAsker{reply: "答えです", sessionID: "s-1"}
+// TestHandleSession は、スレッドの外の投稿は新しい会話を始め、同じスレッドの返信はスレッドの session ID の続きとして聞き、
+// 別のスレッドは別の session ID になることを確かめる。2通目の前に Bot を作り直し、起動し直しても続けられることも確かめる。
+func TestHandleSession(t *testing.T) {
+	p, a := &fakePoster{}, &fakeAsker{reply: "答えです"}
+	New(testConfig, p, a).Handle(t.Context(), Message{Channel: "D1", TS: "1.0", User: "UOWNER", Text: "1通目"})
 	b := New(testConfig, p, a)
-	b.Handle(t.Context(), Message{Channel: "D1", TS: "1.0", User: "UOWNER", Text: "1通目"})
 	b.Handle(t.Context(), Message{Channel: "D1", TS: "2.0", ThreadTS: "1.0", User: "UOWNER", Text: "2通目"})
 	b.Handle(t.Context(), Message{Channel: "D1", TS: "3.0", User: "UOWNER", Text: "別の話"})
-	if want := []string{":1通目", "s-1:2通目", ":別の話"}; !slices.Equal(a.asked, want) {
+	if want := []string{"new:1通目", "resume:2通目", "new:別の話"}; !slices.Equal(a.asked, want) {
 		t.Errorf("asked = %q, want %q", a.asked, want)
+	}
+	if want := []string{sessionIDOf("D1", "1.0"), sessionIDOf("D1", "1.0"), sessionIDOf("D1", "3.0")}; !slices.Equal(a.sessions, want) {
+		t.Errorf("sessions = %q, want %q", a.sessions, want)
 	}
 	if want := []string{"D1/1.0:答えです", "D1/1.0:答えです", "D1/3.0:答えです"}; !slices.Equal(p.posts, want) {
 		t.Errorf("posts = %q, want %q", p.posts, want)
 	}
+}
 
-	// 続きの会話で時間切れになっても、対応表の session_id は残るので、新しい session になるとは書かない。
-	a.err, a.sessionID = context.DeadlineExceeded, ""
-	b.Handle(t.Context(), Message{Channel: "D1", TS: "4.0", ThreadTS: "1.0", User: "UOWNER", Text: "3通目"})
-	if got, want := p.posts[len(p.posts)-1], "D1/1.0:エラー：10分で終わらなかったので止めました"; got != want {
-		t.Errorf("last post = %q, want %q", got, want)
+// TestSessionIDOf は、session ID が UUID v5 で、スレッドごとに決まることを確かめる。
+// 期待する値は、Python の uuid.uuid5(UUID("d50a8d92-7fda-483a-b017-d18d7ccb9b9f"), "C1/1.0") で計算したもの。
+func TestSessionIDOf(t *testing.T) {
+	if got, want := sessionIDOf("C1", "1.0"), "2567c9e5-59ea-5d03-8a97-b2021784c092"; got != want {
+		t.Errorf("sessionIDOf(C1, 1.0) = %q, want %q", got, want)
+	}
+	id := sessionIDOf("C1", "1.0")
+	for _, other := range []string{sessionIDOf("C1", "2.0"), sessionIDOf("C2", "1.0")} {
+		if other == id {
+			t.Errorf("another thread got the same session ID %q", id)
+		}
 	}
 }
 

@@ -23,8 +23,8 @@ func (r *recorder) Post(_ context.Context, _, threadTS, _ string) error {
 	return nil
 }
 
-func (r *recorder) Ask(context.Context, string, string, string) (string, string, error) {
-	return "答え", "s-1", nil
+func (r *recorder) Ask(context.Context, string, string, bool, string) (string, error) {
+	return "答え", nil
 }
 
 // TestToMessage は、Slack の実物の形のイベントを toMessage で変換して bot に渡し、
